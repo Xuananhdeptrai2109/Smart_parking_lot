@@ -2,7 +2,6 @@ import {
   Activity,
   CarFront,
   CircleParking,
-  CreditCard,
   Flame,
   Gauge,
   ShieldCheck,
@@ -52,10 +51,10 @@ export default function Overview({ system, setPage }) {
           progress={utilization}
         />
         <MetricCard
-          label="Thẻ đang cấp"
-          value={access?.cards?.issued ?? '—'}
-          detail={`${access?.cards?.available ?? '—'} thẻ sẵn sàng`}
-          icon={CreditCard}
+          label="Xe đã đăng ký"
+          value={access?.registeredVehicles ?? '—'}
+          detail="Xác thực tự động bằng biển số"
+          icon={ShieldCheck}
           tone="amber"
         />
         <MetricCard

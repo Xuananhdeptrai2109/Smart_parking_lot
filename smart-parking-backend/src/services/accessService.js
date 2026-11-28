@@ -3,7 +3,7 @@ const { PARKING_SPOT_NAMES } = require('../config/parking');
 const eventBus = require('../infrastructure/eventBus');
 const realtime = require('../infrastructure/realtime');
 const AppError = require('../utils/AppError');
-const { normalizeLicensePlate, normalizeRfid, parseOccurredAt } = require('../utils/normalizers');
+const { normalizeLicensePlate, parseOccurredAt } = require('../utils/normalizers');
 const { sendGateCommand } = require('./gateControlService');
 const paymentService = require('./paymentService');
 
@@ -12,7 +12,6 @@ const ACTIVE_FIRE_STATES = ['DETECTED', 'AIMING', 'SUPPRESSING'];
 
 function parseAccessInput(input, direction) {
     const eventId = typeof input.eventId === 'string' ? input.eventId.trim() : '';
-    const rfidUid = normalizeRfid(input.rfidUid);
     const plateField = direction === 'ENTRY' ? 'rightPlate' : 'leftPlate';
     const recognizedPlate = normalizeLicensePlate(input[plateField]);
     const imageUrl = typeof input.imageUrl === 'string' ? input.imageUrl.trim() : '';
@@ -23,7 +22,6 @@ function parseAccessInput(input, direction) {
     const errors = [];
 
     if (!eventId || eventId.length > 80) errors.push('eventId là bắt buộc và tối đa 80 ký tự.');
-    if (!rfidUid || rfidUid.length > 100) errors.push('rfidUid không hợp lệ.');
     if (!recognizedPlate || recognizedPlate.length > 50) errors.push(`${plateField} không hợp lệ.`);
     if (!imageUrl || imageUrl.length > 500) errors.push('imageUrl là bắt buộc và tối đa 500 ký tự.');
     if (!occurredAt) errors.push('occurredAt không hợp lệ.');
@@ -37,7 +35,7 @@ function parseAccessInput(input, direction) {
 
     return {
         eventId,
-        rfidUid,
+        rfidUid: null,
         recognizedPlate,
         imageUrl,
         occurredAt,
@@ -121,19 +119,12 @@ async function processEntry(input) {
             return createDeniedEvent(tx, gate, data, 'ENTRY', 'Bãi xe đã đầy.', 'BLOCKED');
         }
 
-        const card = await tx.accessCard.findUnique({ where: { uid: data.rfidUid } });
-        if (!card || card.status !== 'AVAILABLE') {
-            return createDeniedEvent(tx, gate, data, 'ENTRY', 'Thẻ RFID không tồn tại hoặc đang được sử dụng.');
+        const vehicle = await tx.vehicle.findUnique({ where: { licensePlate: data.recognizedPlate } });
+        if (!vehicle) {
+            return createDeniedEvent(tx, gate, data, 'ENTRY', 'Biển số xe chưa được đăng ký trong hệ thống.');
         }
-
-        let vehicle = await tx.vehicle.findUnique({ where: { licensePlate: data.recognizedPlate } });
         if (vehicle && vehicle.vehicleType !== data.vehicleType) {
             return createDeniedEvent(tx, gate, data, 'ENTRY', 'Loại xe không khớp dữ liệu đã đăng ký.');
-        }
-        if (!vehicle) {
-            vehicle = await tx.vehicle.create({
-                data: { licensePlate: data.recognizedPlate, vehicleType: data.vehicleType },
-            });
         }
 
         const activeSession = await tx.parkingSession.findFirst({
@@ -152,10 +143,6 @@ async function processEntry(input) {
                 entryGate: gate.gateCode,
             },
         });
-        await tx.cardAssignment.create({
-            data: { cardId: card.id, sessionId: session.id, issuedAt: data.occurredAt },
-        });
-        await tx.accessCard.update({ where: { id: card.id }, data: { status: 'ISSUED' } });
         const event = await tx.gatePassageEvent.create({
             data: {
                 eventId: data.eventId,
@@ -164,7 +151,7 @@ async function processEntry(input) {
                 imageUrl: data.imageUrl,
                 imageHalf: 'RIGHT',
                 recognizedPlate: data.recognizedPlate,
-                rfidUid: data.rfidUid,
+                rfidUid: null,
                 result: 'ALLOWED',
                 sessionId: session.id,
                 occurredAt: data.occurredAt,
@@ -219,33 +206,22 @@ async function processExit(input) {
 
         await saveCameraCapture(tx, data, 'EXIT');
 
-        const card = await tx.accessCard.findUnique({
-            where: { uid: data.rfidUid },
-            include: {
-                Assignment: {
-                    where: { returnedAt: null },
-                    take: 1,
-                    orderBy: { issuedAt: 'desc' },
-                    include: {
-                        Session: { include: { Vehicle: true, AssignedSpot: true, Payment: true } },
-                    },
-                },
+        const session = await tx.parkingSession.findFirst({
+            where: {
+                status: 'ACTIVE',
+                Vehicle: { licensePlate: data.recognizedPlate },
             },
+            include: { Vehicle: true, AssignedSpot: true, Payment: true },
+            orderBy: { entryTime: 'desc' },
         });
-        const assignment = card?.Assignment?.[0];
-        if (!card || card.status !== 'ISSUED' || !assignment || assignment.Session.status !== 'ACTIVE') {
-            return createDeniedEvent(tx, gate, data, 'EXIT', 'Thẻ RFID không gắn với phiên gửi xe đang hoạt động.');
+        if (!session) {
+            return createDeniedEvent(tx, gate, data, 'EXIT', 'Không tìm thấy phiên gửi xe đang hoạt động cho biển số này.');
         }
 
-        const expectedPlate = normalizeLicensePlate(assignment.Session.Vehicle?.licensePlate);
-        if (!expectedPlate || expectedPlate !== data.recognizedPlate) {
-            return createDeniedEvent(tx, gate, data, 'EXIT', 'Biển số xe không khớp với thẻ RFID.');
-        }
-
-        if (assignment.Session.Payment && assignment.Session.Payment.paymentStatus !== 'SUCCESS') {
+        if (session.Payment && session.Payment.paymentStatus !== 'SUCCESS') {
             const pendingEvent = await tx.gatePassageEvent.findFirst({
                 where: {
-                    sessionId: assignment.sessionId,
+                    sessionId: session.id,
                     direction: 'EXIT',
                     result: 'PENDING',
                 },
@@ -257,8 +233,8 @@ async function processExit(input) {
                     paymentRequired: true,
                     duplicate: true,
                     event: pendingEvent,
-                    session: assignment.Session,
-                    payment: assignment.Session.Payment,
+                    session,
+                    payment: session.Payment,
                     gate,
                 };
             }
@@ -274,11 +250,10 @@ async function processExit(input) {
                 recognizedPlate: data.recognizedPlate,
                 rfidUid: data.rfidUid,
                 result: 'PENDING',
-                sessionId: assignment.sessionId,
+                sessionId: session.id,
                 occurredAt: data.occurredAt,
             },
         });
-        const session = assignment.Session;
         const payment = await paymentService.createPendingPayment(tx, session, data.occurredAt);
 
         return {
@@ -311,13 +286,43 @@ async function processExit(input) {
 }
 
 async function getAccessStatus() {
-    const [gates, availableCards, issuedCards, activeSessions] = await Promise.all([
+    const [gates, activeSessions, registeredVehicles] = await Promise.all([
         prisma.gate.findMany({ orderBy: { direction: 'asc' } }),
-        prisma.accessCard.count({ where: { status: 'AVAILABLE' } }),
-        prisma.accessCard.count({ where: { status: 'ISSUED' } }),
         prisma.parkingSession.count({ where: { status: 'ACTIVE' } }),
+        prisma.vehicle.count(),
     ]);
-    return { gates, cards: { available: availableCards, issued: issuedCards }, activeSessions };
+    return {
+        gates,
+        registeredVehicles,
+        activeSessions,
+        accessMode: 'LICENSE_PLATE',
+    };
+}
+
+async function registerVehicle(input) {
+    const licensePlate = normalizeLicensePlate(input.licensePlate);
+    const vehicleType = typeof input.vehicleType === 'string'
+        ? input.vehicleType.trim().toUpperCase()
+        : 'CAR';
+    if (!licensePlate || licensePlate.length > 50) {
+        throw new AppError('Biển số xe không hợp lệ.', 400);
+    }
+    if (!VEHICLE_TYPES.has(vehicleType)) {
+        throw new AppError('Loại xe phải là CAR hoặc MOTORBIKE.', 400);
+    }
+
+    return prisma.vehicle.upsert({
+        where: { licensePlate },
+        update: { vehicleType },
+        create: { licensePlate, vehicleType },
+    });
+}
+
+async function listRegisteredVehicles() {
+    return prisma.vehicle.findMany({
+        include: { MonthlyPass: true },
+        orderBy: { licensePlate: 'asc' },
+    });
 }
 
 async function processGateState(input) {
@@ -360,17 +365,42 @@ async function processGateState(input) {
             },
         });
 
+        let completedPassage = null;
         if (state === 'CLOSED' && input.passageEventId) {
-            await tx.gatePassageEvent.updateMany({
-                where: { eventId: input.passageEventId, result: 'ALLOWED' },
-                data: { result: 'COMPLETED' },
+            const passage = await tx.gatePassageEvent.findUnique({
+                where: { eventId: input.passageEventId },
+                include: { ParkingSession: true },
             });
+            if (passage?.result === 'ALLOWED') {
+                const completedEvent = await tx.gatePassageEvent.update({
+                    where: { id: passage.id },
+                    data: { result: 'COMPLETED' },
+                });
+                let completedSession = passage.ParkingSession;
+                if (passage.direction === 'EXIT' && passage.sessionId &&
+                    passage.ParkingSession?.status === 'ACTIVE') {
+                    completedSession = await tx.parkingSession.update({
+                        where: { id: passage.sessionId },
+                        data: {
+                            exitTime: occurredAt,
+                            exitImage: passage.imageUrl,
+                            exitGate: gate.gateCode,
+                            status: 'COMPLETED',
+                        },
+                        include: { Vehicle: true, AssignedSpot: true, Payment: true },
+                    });
+                }
+                completedPassage = { event: completedEvent, session: completedSession };
+            }
         }
 
-        return { duplicate: false, gate: updatedGate, event };
+        return { duplicate: false, gate: updatedGate, event, completedPassage };
     });
 
     realtime.emit('gate_state_changed', result);
+    if (result.completedPassage?.event?.direction === 'EXIT') {
+        realtime.emit('vehicle_exited', result.completedPassage);
+    }
     return result;
 }
 
@@ -380,4 +410,6 @@ module.exports = {
     processExit,
     processGateState,
     getAccessStatus,
+    registerVehicle,
+    listRegisteredVehicles,
 };

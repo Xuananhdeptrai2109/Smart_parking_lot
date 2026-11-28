@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Camera,
   CarFront,
-  CreditCard,
   Search,
   ShieldCheck,
   Timer,
@@ -22,6 +21,10 @@ function normalizeCameraUrl(value) {
 function CameraPreview() {
   const [cameraUrl, setCameraUrl] = useState(() => localStorage.getItem('cameraPreviewUrl') || 'http://192.168.1.10');
   const [cameraInput, setCameraInput] = useState(cameraUrl);
+  const [laneSplitPercent, setLaneSplitPercent] = useState(() => {
+    const saved = Number(localStorage.getItem('cameraLaneSplitPercent'));
+    return Number.isFinite(saved) && saved >= 35 && saved <= 65 ? saved : 50.2;
+  });
   const [enabled, setEnabled] = useState(true);
   const [streamNonce, setStreamNonce] = useState(Date.now());
   const [previewStatus, setPreviewStatus] = useState('loading');
@@ -62,6 +65,12 @@ function CameraPreview() {
     setStreamNonce(Date.now());
   }
 
+  function updateLaneSplit(value) {
+    const next = Math.min(65, Math.max(35, Number(value)));
+    setLaneSplitPercent(next);
+    localStorage.setItem('cameraLaneSplitPercent', String(next));
+  }
+
   const imageUrl = previewToken && cameraUrl
     ? `${cameraUrl}/stream?token=${encodeURIComponent(previewToken)}&v=${streamNonce}`
     : '';
@@ -74,8 +83,8 @@ function CameraPreview() {
       <div className="camera-preview-head">
         <div>
           <span className="eyebrow">CAMERA BIỂN SỐ · XEM TRƯỚC</span>
-          <h3>Căn góc trước khi quẹt thẻ</h3>
-          <p>Video MJPEG CIF khoảng 10 FPS; ảnh OCR XGA được xử lý riêng sau khi quẹt thẻ.</p>
+          <h3>Căn góc nhận diện biển số tự động</h3>
+          <p>Xe đứng trước cảm biến 3 giây sẽ tự chụp ảnh OCR; không cần quẹt thẻ.</p>
         </div>
         <span className={`camera-preview-status ${previewStatus}`}><i />{statusLabel}</span>
       </div>
@@ -91,7 +100,7 @@ function CameraPreview() {
         ) : (
           <div className="camera-preview-placeholder"><Camera size={34} /><span>Xem trước đang tạm dừng</span></div>
         )}
-        <div className="camera-lane-divider" />
+        <div className="camera-lane-divider" style={{ left: `${laneSplitPercent}%` }} />
         {enabled && previewStatus === 'online' && (
           <span className="camera-live-badge"><i />LIVE · MJPEG</span>
         )}
@@ -111,6 +120,22 @@ function CameraPreview() {
           setStreamNonce(Date.now());
         }}>{enabled ? 'Tạm dừng' : 'Bật xem trước'}</button>
       </div>
+      <div className="camera-split-control">
+        <div>
+          <span>Căn vạch chia theo thanh chắn giữa</span>
+          <strong>{laneSplitPercent.toFixed(1)}%</strong>
+        </div>
+        <input
+          type="range"
+          min="35"
+          max="65"
+          step="0.1"
+          value={laneSplitPercent}
+          onChange={(event) => updateLaneSplit(event.target.value)}
+          aria-label="Vị trí vạch chia hai làn"
+        />
+        <button className="secondary-button" type="button" onClick={() => updateLaneSplit(50.2)}>Đặt lại</button>
+      </div>
       {!previewToken && <div className="inline-message">Frontend chưa có VITE_CAMERA_PREVIEW_TOKEN.</div>}
     </section>
   );
@@ -127,7 +152,7 @@ function SessionResult({ session }) {
       <div className="session-details-grid">
         <div><span>Mã phiên</span><strong>#{session.id}</strong></div>
         <div><span>Vị trí được cấp</span><strong>{session.AssignedSpot?.spotName || 'Chưa cấp'}</strong></div>
-        <div><span>Thẻ RFID</span><strong>{session.CardAssignment?.AccessCard?.uid || '—'}</strong></div>
+        <div><span>Phương thức xác thực</span><strong>Biển số xe</strong></div>
         <div><span>Thời gian vào</span><strong>{formatDateTime(session.entryTime)}</strong></div>
         <div><span>Đã gửi</span><strong>{formatDuration(session.entryTime)}</strong></div>
         <div><span>Loại xe</span><strong>{session.Vehicle?.vehicleType === 'MOTORBIKE' ? 'Xe máy' : 'Ô tô'}</strong></div>
@@ -141,10 +166,33 @@ function SessionResult({ session }) {
 
 export default function Access({ access }) {
   const [plate, setPlate] = useState('');
+  const [registrationPlate, setRegistrationPlate] = useState('');
+  const [registrationMessage, setRegistrationMessage] = useState('');
+  const [registering, setRegistering] = useState(false);
   const [session, setSession] = useState(null);
   const [searching, setSearching] = useState(false);
   const [message, setMessage] = useState('');
   const gates = access?.gates || [];
+
+  async function handleRegister(event) {
+    event.preventDefault();
+    const normalized = normalizePlate(registrationPlate);
+    if (!normalized) {
+      setRegistrationMessage('Hãy nhập biển số cần đăng ký.');
+      return;
+    }
+    setRegistering(true);
+    setRegistrationMessage('');
+    try {
+      await api.registerVehicle(normalized, 'CAR');
+      setRegistrationPlate(normalized);
+      setRegistrationMessage(`Đã đăng ký xe ${normalized}.`);
+    } catch (error) {
+      setRegistrationMessage(error.message);
+    } finally {
+      setRegistering(false);
+    }
+  }
 
   async function handleSearch(event) {
     event.preventDefault();
@@ -169,9 +217,9 @@ export default function Access({ access }) {
     <div className="dashboard-stack">
       <div className="metrics-grid metrics-grid-compact">
         <MetricCard label="Phiên đang hoạt động" value={access?.activeSessions ?? '—'} detail="Xe hiện có trong bãi" icon={CarFront} tone="blue" />
-        <MetricCard label="Thẻ sẵn sàng" value={access?.cards?.available ?? '—'} detail="Có thể cấp cho khách mới" icon={CreditCard} tone="green" />
-        <MetricCard label="Thẻ đã cấp" value={access?.cards?.issued ?? '—'} detail="Đang gắn với phiên gửi" icon={CreditCard} tone="amber" />
-        <MetricCard label="Thời gian xác thực" value="30" unit="giây" detail="Camera + RFID + backend" icon={Timer} tone="purple" />
+        <MetricCard label="Xe đã đăng ký" value={access?.registeredVehicles ?? '—'} detail="Biển số được phép vào bãi" icon={ShieldCheck} tone="green" />
+        <MetricCard label="Cảm biến cổng" value="4" detail="Trước và sau mỗi barie" icon={CarFront} tone="amber" />
+        <MetricCard label="Thời gian chờ chụp" value="3" unit="giây" detail="Cảm biến + camera + backend" icon={Timer} tone="purple" />
       </div>
 
       <Panel>
@@ -186,7 +234,13 @@ export default function Access({ access }) {
 
       <div className="access-content-grid">
         <Panel>
-          <PanelHeader eyebrow="TRA CỨU" title="Tìm phiên gửi đang hoạt động" subtitle="Tìm theo biển số do ESP32-CAM nhận diện" />
+          <PanelHeader eyebrow="BIỂN SỐ" title="Đăng ký và tra cứu xe" subtitle="Chỉ biển số đã đăng ký mới được phép vào bãi" />
+          <form className="plate-search-form vehicle-registration-form" onSubmit={handleRegister}>
+            <div className="plate-input"><ShieldCheck size={20} /><input value={registrationPlate} onChange={(event) => setRegistrationPlate(event.target.value)} placeholder="Biển số cần đăng ký" /></div>
+            <button className="secondary-button" disabled={registering}>{registering ? 'Đang lưu…' : 'Đăng ký xe'}</button>
+          </form>
+          {registrationMessage && <div className="inline-message">{registrationMessage}</div>}
+          <div className="access-section-divider"><span>Tra cứu phiên đang hoạt động</span></div>
           <form className="plate-search-form" onSubmit={handleSearch}>
             <div className="plate-input"><Search size={20} /><input value={plate} onChange={(event) => setPlate(event.target.value)} placeholder="Ví dụ: 30A-123.45" /></div>
             <button className="primary-button" disabled={searching}>{searching ? 'Đang tìm…' : 'Tra cứu'}</button>
@@ -198,11 +252,11 @@ export default function Access({ access }) {
         <Panel>
           <PanelHeader eyebrow="QUY TRÌNH" title="Xác thực tại cổng" />
           <div className="access-flow">
-            <div><span>1</span><CreditCard /><strong>Quét thẻ RFID</strong><p>Thực hiện khi xe đã dừng đúng vùng camera.</p></div>
+            <div><span>1</span><Timer /><strong>Phát hiện xe</strong><p>Xe dừng tại cảm biến trước barie trong 3 giây.</p></div>
             <i />
             <div><span>2</span><Camera /><strong>Chụp biển số</strong><p>Nửa phải cho xe vào, nửa trái cho xe ra.</p></div>
             <i />
-            <div><span>3</span><ShieldCheck /><strong>Backend xác thực</strong><p>Đối chiếu biển số, thẻ và sức chứa.</p></div>
+            <div><span>3</span><ShieldCheck /><strong>Backend xác thực</strong><p>Đối chiếu biển số và sức chứa; cảm biến sau barie xác nhận xe đã đi qua.</p></div>
           </div>
         </Panel>
       </div>

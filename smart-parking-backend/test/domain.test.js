@@ -28,16 +28,15 @@ test('returns a parking spot to FREE when its sensor is clear', () => {
     assert.equal(statusFromOccupancy(false), 'FREE');
 });
 
-test('entry reads the right half plate and normalizes RFID', () => {
+test('entry reads the right half plate without requiring RFID', () => {
     const result = parseAccessInput({
         eventId: 'entry-001',
-        rfidUid: 'aa-bb-01',
         rightPlate: ' 30a-123.45 ',
         imageUrl: 'https://example.com/camera.jpg',
         vehicleType: 'car',
     }, 'ENTRY');
 
-    assert.equal(result.rfidUid, 'AABB01');
+    assert.equal(result.rfidUid, null);
     assert.equal(result.recognizedPlate, '30A-123.45');
     assert.equal(result.vehicleType, 'CAR');
 });
@@ -45,7 +44,6 @@ test('entry reads the right half plate and normalizes RFID', () => {
 test('exit reads only the left half plate', () => {
     const result = parseAccessInput({
         eventId: 'exit-001',
-        rfidUid: 'CARD001',
         leftPlate: '30A-123.45',
         rightPlate: 'WRONG-PLATE',
         imageUrl: 'https://example.com/camera.jpg',

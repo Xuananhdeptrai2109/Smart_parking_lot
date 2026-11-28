@@ -15,9 +15,9 @@ import { formatDateTime } from '../lib/format';
 const NODE_GROUPS = [
   {
     title: 'ESP32 Main Controller',
-    subtitle: 'Cổng ra/vào · PCCC · UART Arduino',
+    subtitle: '4 cảm biến cổng · 2 barrier · UART Arduino',
     icon: Cpu,
-    codes: ['GATE_ENTRY_SERVO', 'GATE_EXIT_SERVO', 'RFID_ENTRY', 'FIRE_SERVO_CONTROLLER'],
+    codes: ['GATE_ENTRY_SERVO', 'GATE_EXIT_SERVO', 'GATE_ENTRY_SENSOR', 'GATE_ENTRY_PASSAGE_SENSOR', 'GATE_EXIT_SENSOR', 'GATE_EXIT_PASSAGE_SENSOR'],
   },
   {
     title: 'ESP32-CAM',

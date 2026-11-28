@@ -70,14 +70,14 @@ export default function Payments({ payments, refreshAll }) {
 
       <div className="payment-layout">
         <Panel className="pending-payments-panel">
-          <PanelHeader eyebrow="CỔNG RA" title="Giao dịch đang chờ" subtitle="Đã xác thực đúng biển số và thẻ RFID" />
+          <PanelHeader eyebrow="CỔNG RA" title="Giao dịch đang chờ" subtitle="Đã xác thực phiên gửi xe theo biển số" />
           {pending.length ? <div className="pending-payment-list">{pending.map((payment) => (
             <button className={selected?.id === payment.id ? 'selected' : ''} key={payment.id} onClick={() => { setSelectedId(payment.id); setQrCheckout(null); setMessage(''); }}>
               <span className="payment-plate">{paymentPlate(payment)}</span>
               <div><strong>{formatCurrency(payment.amount)}</strong><small>{formatDuration(payment.ParkingSession?.entryTime, payment.pricingDetails?.checkoutAt)}</small></div>
               <StatusPill status={payment.paymentStatus} size="small" />
             </button>
-          ))}</div> : <div className="empty-state"><WalletCards size={30} /><strong>Không có xe chờ thanh toán</strong><p>Giao dịch sẽ xuất hiện sau khi camera và thẻ tại cổng ra được xác thực.</p></div>}
+          ))}</div> : <div className="empty-state"><WalletCards size={30} /><strong>Không có xe chờ thanh toán</strong><p>Giao dịch sẽ xuất hiện sau khi camera nhận diện đúng biển số tại cổng ra.</p></div>}
         </Panel>
 
         <Panel className="checkout-panel">

@@ -2,7 +2,7 @@
 
 Backend IoT cho ba phân hệ: kiểm soát xe vào/ra, giám sát 4 vị trí đỗ và phát hiện/hỗ trợ chữa cháy. Thiết bị giao tiếp qua MQTT; dashboard dùng REST và Socket.IO.
 
-Phần cứng hiện dùng hai ESP32 thường độc lập: ESP32 Gate quản lý cổng/RFID/cầu UART Arduino, còn ESP32 Fire quản lý toàn bộ cảm biến và cơ cấu PCCC. ESP32-CAM là nút camera riêng. Bốn firmware active và thứ tự nạp nằm tại `../firmware/README.md`.
+Phần cứng hiện dùng hai ESP32 thường độc lập: ESP32 Gate quản lý bốn cảm biến cổng, hai barrier và cầu UART Arduino; ESP32 Fire quản lý toàn bộ cảm biến và cơ cấu PCCC. ESP32-CAM là nút camera riêng. Bốn firmware active và thứ tự nạp nằm tại `../firmware/README.md`.
 
 ## Thành phần
 
@@ -45,7 +45,7 @@ npm.cmd run dev
 - Cổng vào `ENTRY_GATE` và cổng ra `EXIT_GATE`.
 - Bốn vị trí `A1`–`A4`.
 - Mười thẻ `CARD001`–`CARD010`.
-- Camera, RFID, cảm biến, LED, servo, còi và relay/bơm.
+- Camera biển số, cảm biến, LED, servo, còi và relay/bơm.
 
 Backend chỉ công nhận bốn vị trí `A1`–`A4`. Nếu database cũ từng được seed với A5, A5 được giữ lại để không tự động xóa lịch sử nhưng sẽ bị bỏ qua khi tính sức chứa, chọn chỗ cho xe vào và nhận sự kiện cảm biến.
 
@@ -94,7 +94,7 @@ Collection Postman có sẵn tại [postman/Smart-Parking.postman_collection.jso
 
 ## Thanh toán demo
 
-Sau khi camera và thẻ tại cổng ra được xác thực, backend giữ cổng đóng, tính phí và tạo giao dịch `PENDING`. Nhân viên chọn một trong hai cách trên dashboard:
+Sau khi camera tìm được phiên ACTIVE theo biển số tại cổng ra, backend giữ cổng đóng, tính phí và tạo giao dịch `PENDING`. Nhân viên chọn một trong hai cách trên dashboard:
 
 - Xác nhận đã thu tiền mặt.
 - Tạo QR sandbox; khách mở trang checkout và nhấn thanh toán thử.

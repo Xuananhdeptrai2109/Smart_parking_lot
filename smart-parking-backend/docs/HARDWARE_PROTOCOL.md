@@ -23,7 +23,7 @@ The current hardware uses two independent ESP32 DevKit controllers:
 
 | Node | Responsibilities | MQTT subscriptions |
 |---|---|---|
-| `ESP32_GATE_CONTROLLER` | Entry/exit sensors, RC522, two barrier servos, ESP32-CAM coordination and Arduino parking UART bridge | `local/camera/result`, `commands/gate/+`, `commands/led/+` |
+| `ESP32_GATE_CONTROLLER` | Four gate sensors (approach/passage), two barrier servos, ESP32-CAM coordination and Arduino parking UART bridge | `local/camera/result`, `commands/gate/+`, `commands/led/+` |
 | `ESP32_FIRE_CONTROLLER` | Four flame sensors, gas sensor, one nozzle servo, buzzer relay, pump relay and emergency stop | `commands/fire/+` |
 | `ESP32_CAMERA` | Capture/ANPR request handling | `local/camera/capture` |
 
@@ -33,8 +33,8 @@ Each ESP32 uses a unique MQTT client ID derived from its chip ID. The gate contr
 
 | Topic | Purpose |
 |---|---|
-| `smart-parking/events/gate/entry/request` | Entry sensor + right image plate + RFID card |
-| `smart-parking/events/gate/exit/request` | Exit sensor + left image plate + RFID card |
+| `smart-parking/events/gate/entry/request` | Entry approach sensor + right image plate |
+| `smart-parking/events/gate/exit/request` | Exit approach sensor + left image plate |
 | `smart-parking/events/gate/state` | Barrier servo state after opening/closing |
 | `smart-parking/events/parking/spot/state` | Obstacle sensor state |
 | `smart-parking/events/fire/snapshot` | Four flame readings and gas reading |
@@ -65,7 +65,9 @@ Gate state feedback example:
 }
 ```
 
-When `state=CLOSED`, `passageEventId` marks the corresponding passage as completed.
+The barrier closes only after its passage sensor changes from `DETECTED` to
+`CLEAR`. When `state=CLOSED`, `passageEventId` marks the corresponding passage
+as completed.
 
 ## Entry request
 
@@ -73,7 +75,6 @@ When `state=CLOSED`, `passageEventId` marks the corresponding passage as complet
 {
   "eventId": "entry-000001",
   "occurredAt": "2026-10-04T10:00:00.000Z",
-  "rfidUid": "CARD001",
   "vehicleType": "CAR",
   "cameraDeviceCode": "CAMERA_MAIN",
   "imageUrl": "https://storage.example/entry-000001.jpg",
@@ -81,11 +82,11 @@ When `state=CLOSED`, `passageEventId` marks the corresponding passage as complet
 }
 ```
 
-The backend denies entry when there is an active fire incident, no sensor-reported
-FREE spot, the RFID card is unavailable, or the vehicle already has an active
-session. An allowed request opens the entry barrier but does not reserve or assign
-a spot. Only stable parking-sensor events may change a spot between FREE and
-OCCUPIED.
+The backend denies entry when the recognized plate is not registered in `Vehicle`,
+there is an active fire incident, no sensor-reported FREE spot, or the vehicle
+already has an active session. An allowed request opens the entry barrier but
+does not reserve or assign a spot. Only stable parking-sensor events may change a
+spot between FREE and OCCUPIED.
 
 ## Exit request
 
@@ -93,14 +94,16 @@ OCCUPIED.
 {
   "eventId": "exit-000001",
   "occurredAt": "2026-10-04T11:00:00.000Z",
-  "rfidUid": "CARD001",
   "cameraDeviceCode": "CAMERA_MAIN",
   "imageUrl": "https://storage.example/exit-000001.jpg",
   "leftPlate": "30A-123.45"
 }
 ```
 
-The card must belong to an active parking session and the exit plate must match the entry plate. Full-lot state never blocks the exit lane.
+The recognized plate must belong to an active parking session. Full-lot state
+never blocks the exit lane. If payment is enabled, payment must succeed before
+the backend sends the open command. The session becomes `COMPLETED` only after
+the exit passage sensor detects the vehicle and becomes clear again.
 
 ## Parking spot event
 

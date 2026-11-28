@@ -20,10 +20,10 @@ const simulatedCardUids = Array.from(
 
 const devices = [
     ['CAMERA_MAIN', 'CAMERA', 'Camera ESP32-CAM dùng chung hai làn'],
-    ['RFID_ENTRY', 'RFID_READER', 'Bộ đọc/cấp thẻ tại cổng vào'],
-    ['RFID_EXIT', 'RFID_READER', 'Bộ đọc/thu thẻ tại cổng ra'],
-    ['GATE_ENTRY_SENSOR', 'OBSTACLE_SENSOR', 'Cảm biến xe cổng vào'],
-    ['GATE_EXIT_SENSOR', 'OBSTACLE_SENSOR', 'Cảm biến xe cổng ra'],
+    ['GATE_ENTRY_SENSOR', 'OBSTACLE_SENSOR', 'Cảm biến phát hiện xe trước cổng vào'],
+    ['GATE_ENTRY_PASSAGE_SENSOR', 'OBSTACLE_SENSOR', 'Cảm biến xác nhận xe đã qua cổng vào'],
+    ['GATE_EXIT_SENSOR', 'OBSTACLE_SENSOR', 'Cảm biến phát hiện xe trước cổng ra'],
+    ['GATE_EXIT_PASSAGE_SENSOR', 'OBSTACLE_SENSOR', 'Cảm biến xác nhận xe đã qua cổng ra'],
     ['GATE_ENTRY_SERVO', 'BARRIER_SERVO', 'Servo 180 cửa vào'],
     ['GATE_EXIT_SERVO', 'BARRIER_SERVO', 'Servo 180 cửa ra'],
     ...PARKING_SPOT_NAMES.map((spotName) => [

@@ -1,3 +1,4 @@
+const { timingSafeEqual } = require('node:crypto');
 const AppError = require('../utils/AppError');
 const paymentService = require('../services/paymentService');
 
@@ -32,6 +33,22 @@ async function createQrSandbox(req, res, next) {
     }
 }
 
+async function kioskCheckout(req, res, next) {
+    try {
+        const key = process.env.PAYMENT_KIOSK_KEY;
+        if (!key) throw new AppError('Màn hình thanh toán chưa được cấu hình.', 503);
+        const supplied = Buffer.from(req.get('X-Payment-Kiosk-Key') || '');
+        const expected = Buffer.from(key);
+        if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+            throw new AppError('Link màn hình thanh toán không hợp lệ.', 403);
+        }
+        res.set('Cache-Control', 'no-store');
+        return res.json({ data: await paymentService.getKioskCheckout(req.get('origin')) });
+    } catch (error) {
+        return next(error);
+    }
+}
+
 async function confirmCash(req, res, next) {
     try {
         const result = await paymentService.confirmCash(parseId(req.params.id), req.body?.confirmedBy);
@@ -45,6 +62,7 @@ async function checkout(req, res, next) {
     try {
         const token = String(req.params.token || '').trim();
         if (!token) throw new AppError('Mã thanh toán là bắt buộc.', 400);
+        res.set('Cache-Control', 'no-store');
         return res.json({ data: await paymentService.getCheckoutByToken(token) });
     } catch (error) {
         return next(error);
@@ -62,4 +80,4 @@ async function confirmSandbox(req, res, next) {
     }
 }
 
-module.exports = { list, detail, createQrSandbox, confirmCash, checkout, confirmSandbox };
+module.exports = { list, detail, createQrSandbox, kioskCheckout, confirmCash, checkout, confirmSandbox };

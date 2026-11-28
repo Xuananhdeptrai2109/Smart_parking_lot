@@ -119,9 +119,63 @@ async function processSpotState(input) {
     return { ...result, lot };
 }
 
+async function resetData() {
+    const deleted = await prisma.$transaction(async (tx) => {
+        const result = {};
+
+        result.payments = (await tx.payment.deleteMany()).count;
+        result.gateEvents = (await tx.gatePassageEvent.deleteMany()).count;
+        result.cameraCaptures = (await tx.cameraCapture.deleteMany()).count;
+        result.cardAssignments = (await tx.cardAssignment.deleteMany()).count;
+        result.parkingSessions = (await tx.parkingSession.deleteMany()).count;
+        result.spotEvents = (await tx.spotStateEvent.deleteMany()).count;
+
+        result.fireActions = (await tx.fireAction.deleteMany()).count;
+        result.fireSnapshots = (await tx.fireDetectionSnapshot.deleteMany()).count;
+        result.fireIncidents = (await tx.fireIncident.deleteMany()).count;
+        result.incidentLogs = (await tx.incidentLog.deleteMany()).count;
+
+        result.deviceCommands = (await tx.deviceCommand.deleteMany()).count;
+        result.deviceEvents = (await tx.deviceEvent.deleteMany()).count;
+
+        await tx.accessCard.updateMany({ data: { status: 'AVAILABLE' } });
+        await tx.parkingSpot.updateMany({
+            data: {
+                status: 'FREE',
+                lastDistanceCm: null,
+                lastUpdated: new Date(),
+            },
+        });
+        await tx.gate.updateMany({
+            data: {
+                state: 'CLOSED',
+                openAngle: 90,
+                closedAngle: 0,
+            },
+        });
+        await tx.ioTDevice.updateMany({
+            data: {
+                status: 'ONLINE',
+                lastSeenAt: new Date(),
+            },
+        });
+
+        return result;
+    });
+
+    const lot = await getLotStatus();
+    await eventBus.publish(eventBus.topics.state('parking-lot'), lot, { retain: true });
+    realtime.emit('spot_status_changed', { lot });
+    realtime.emit('gate_state_changed', { gate: { gateCode: 'ENTRY_GATE', state: 'CLOSED' } });
+    realtime.emit('gate_state_changed', { gate: { gateCode: 'EXIT_GATE', state: 'CLOSED' } });
+
+    return { reset: true, deleted, lot };
+}
+
 module.exports = {
     summarizeSpots,
     statusFromOccupancy,
     getLotStatus,
     processSpotState,
+    resetData,
 };

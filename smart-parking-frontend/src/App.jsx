@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import Layout, { NAV_ITEMS } from './components/Layout';
 import { LoadingScreen } from './components/UI';
 import { useParkingSystem } from './hooks/useParkingSystem';
 import Access from './pages/Access';
 import ActivityLog from './pages/ActivityLog';
 import Devices from './pages/Devices';
+import ExitKiosk from './pages/ExitKiosk';
 import FireSafety from './pages/FireSafety';
 import Overview from './pages/Overview';
 import Parking from './pages/Parking';
@@ -14,40 +15,38 @@ import SandboxCheckout from './pages/SandboxCheckout';
 const PAGE_SUBTITLES = {
   overview: 'Thứ năm · Trung tâm vận hành',
   parking: 'Giám sát sức chứa và cảm biến',
-  access: 'Camera · RFID · Barrier',
+  access: 'Camera · Biển số · Barrier',
   payments: 'Thu phí và mở cổng ra',
   fire: 'Phát hiện và hỗ trợ chữa cháy',
   devices: 'Hạ tầng edge và kết nối',
   activity: 'Luồng sự kiện hệ thống',
 };
 
-function initialPage() {
-  const hash = window.location.hash.replace('#/', '');
-  return NAV_ITEMS.some((item) => item.id === hash) ? hash : 'overview';
-}
-
 export default function App() {
-  const [page, setPage] = useState(initialPage);
-  const system = useParkingSystem();
-  const pageMeta = useMemo(() => NAV_ITEMS.find((item) => item.id === page) || NAV_ITEMS[0], [page]);
-  const checkoutToken = window.location.hash.startsWith('#/checkout/')
-    ? decodeURIComponent(window.location.hash.slice('#/checkout/'.length))
-    : '';
-
+  const [hash, setHash] = useState(() => window.location.hash);
   useEffect(() => {
-    if (!window.location.hash.startsWith('#/checkout/')) {
-      window.location.hash = `/${page}`;
-    }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, [page]);
-
-  useEffect(() => {
-    const onHashChange = () => setPage(initialPage());
+    const onHashChange = () => setHash(window.location.hash);
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  if (checkoutToken) return <SandboxCheckout token={checkoutToken} />;
+  const checkout = hash.match(/^#\/checkout\/([A-Za-z0-9_-]+)\/?$/);
+  if (checkout) return <SandboxCheckout key={checkout[1]} token={checkout[1]} />;
+  const kiosk = hash.match(/^#\/exit-kiosk(?:\/([A-Za-z0-9_-]+))?\/?$/);
+  if (kiosk) return <ExitKiosk key={kiosk[1] || ''} kioskKey={kiosk[1] || ''} />;
+  return <Dashboard pageId={hash.replace(/^#\//, '')} />;
+}
+
+function Dashboard({ pageId }) {
+  const system = useParkingSystem();
+  const pageMeta = NAV_ITEMS.find((item) => item.id === pageId) || NAV_ITEMS[0];
+  const page = pageMeta.id;
+  const setPage = (id) => { window.location.hash = `/${id}`; };
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [page]);
+
   if (system.loading && !system.parking && !system.access) return <LoadingScreen />;
 
   const pages = {

@@ -4,6 +4,7 @@ const controller = require('../controllers/paymentController');
 const router = express.Router();
 
 router.get('/', controller.list);
+router.post('/kiosk/checkout', controller.kioskCheckout);
 router.get('/checkout/:token', controller.checkout);
 router.post('/checkout/:token/sandbox-confirm', controller.confirmSandbox);
 router.get('/:id', controller.detail);

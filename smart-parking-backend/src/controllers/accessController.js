@@ -45,4 +45,24 @@ async function gateState(req, res, next) {
     }
 }
 
-module.exports = { entry, exit, status, gateState };
+async function registerVehicle(req, res, next) {
+    try {
+        const vehicle = await accessService.registerVehicle(req.body || {});
+        return res.status(201).json({
+            message: 'Đã đăng ký biển số xe.',
+            data: vehicle,
+        });
+    } catch (error) {
+        return next(error);
+    }
+}
+
+async function listVehicles(req, res, next) {
+    try {
+        return res.json({ data: await accessService.listRegisteredVehicles() });
+    } catch (error) {
+        return next(error);
+    }
+}
+
+module.exports = { entry, exit, status, gateState, registerVehicle, listVehicles };

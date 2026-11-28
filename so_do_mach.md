@@ -6,7 +6,7 @@ Hệ thống dùng **2 ESP32 thường, 1 ESP32-CAM và 1 Arduino Uno**:
 
 | Bo mạch | Chức năng | File nạp |
 |---|---|---|
-| **ESP32 thường số 1 — GATE** | Cổng vào/ra, RC522, giao tiếp Arduino | `firmware/esp32_main_controller/esp32_main_controller.ino` |
+| **ESP32 thường số 1 — GATE** | 4 cảm biến cổng, 2 servo, giao tiếp Arduino | `firmware/esp32_main_controller/esp32_main_controller.ino` |
 | **ESP32 thường số 2 — FIRE** | Cảm biến lửa/gas, servo vòi phun, relay bơm/còi | `firmware/esp32_fire_controller/esp32_fire_controller.ino` |
 | **ESP32-CAM** | Chụp ảnh biển số | `firmware/esp32_cam/esp32_cam.ino` |
 | **Arduino Uno** | 4 vị trí đỗ, 8 LED đỏ/xanh | `firmware/arduino_parking/arduino_parking.ino` |
@@ -22,7 +22,7 @@ Adapter (+5 V)
 ├── ESP32 số 1 (GATE) chân VIN/5V
 ├── ESP32 số 2 (FIRE) chân VIN/5V
 ├── Arduino Uno chân 5V
-├── VCC hai cảm biến LM393 tại cổng
+├── VCC hai cảm biến 3 chân trước barie (GPIO21 và GPIO22)
 ├── VCC cảm biến gas
 ├── Relay DC+
 └── Relay COM2 (nguồn cho còi)
@@ -31,7 +31,7 @@ Adapter (-/GND)
 ├── ESP32 số 1 (GATE) GND
 ├── ESP32 số 2 (FIRE) GND
 ├── Arduino Uno GND
-├── GND hai cảm biến LM393 tại cổng
+├── GND cả bốn cảm biến tại cổng
 ├── GND cảm biến gas
 ├── Relay DC-
 ├── Còi (-)
@@ -39,6 +39,8 @@ Adapter (-/GND)
 ```
 
 Nếu ESP32 reset hoặc relay chập chờn khi chạy đồng thời, đổi adapter logic sang loại 5 V–3 A tốt hơn.
+
+Hai module TCRT5000 sau barie lấy VCC từ chân 3V3 của ESP32 GATE nếu module hỗ trợ 3,3 V. Nếu module yêu cầu 5 V, dùng Adapter +5 V và bộ chia áp trên từng đường DO như mục 2.
 
 ### Hai pin 3,7 V nối tiếp và Buck B: cấp tải
 
@@ -66,23 +68,34 @@ Quy tắc bắt buộc:
 
 ## 2. ESP32 thường số 1 — GATE
 
-ESP32 này chỉ quản lý cổng, RFID và Arduino. **Không nối thiết bị PCCC vào ESP32 số 1 (GATE).**
+ESP32 này chỉ quản lý bốn cảm biến cổng, hai servo và Arduino. **Không nối RC522 hoặc thiết bị PCCC vào ESP32 số 1 (GATE).**
 
-### Hai cảm biến xe LM393 tại cổng
+### Hai cảm biến 3 chân trước barie
 
-| Cảm biến | Chân module | Nối với |
-|---|---|---|
-| Cảm biến vào | VCC | Adapter +5 V |
-| Cảm biến vào | GND | Adapter GND |
-| Cảm biến vào | OUT | Qua chia áp tới ESP32 số 1 (GATE) GPIO21 |
-| Cảm biến ra | VCC | Adapter +5 V |
-| Cảm biến ra | GND | Adapter GND |
-| Cảm biến ra | OUT | Qua chia áp tới ESP32 số 1 (GATE) GPIO22 |
+Giữ nguyên hai module 3 chân cũ để phát hiện xe đến và bắt đầu chờ chụp biển số.
 
-Mỗi chân OUT dùng một bộ chia áp riêng:
+| Vị trí | VCC | GND | OUT |
+|---|---|---|---|
+| Làn vào — trước barie | Adapter +5 V | Adapter GND | Chia áp → ESP32 GATE GPIO21 |
+| Làn ra — trước barie | Adapter +5 V | Adapter GND | Chia áp → ESP32 GATE GPIO22 |
+
+### Hai module TCRT5000 4 chân sau barie
+
+Cắm theo chữ in trên module; thứ tự chân có thể khác giữa các bo. Dùng `DO` (có thể ghi `D0`) để báo có/không có xe. Để trống `AO` (có thể ghi `A0`), không nối xuống GND.
+
+| Vị trí | VCC nếu module hỗ trợ 3,3 V | GND | DO/D0 | AO/A0 |
+|---|---|---|---|---|
+| Làn vào — sau barie | ESP32 GATE 3V3 | GND chung | ESP32 GATE GPIO18 | Để trống |
+| Làn ra — sau barie | ESP32 GATE 3V3 | GND chung | ESP32 GATE GPIO19 | Để trống |
+
+Với module chạy ổn định ở 3,3 V và DO nằm trong mức logic 3,3 V, nối DO trực tiếp tới GPIO tương ứng. Nếu module yêu cầu cấp 5 V, nối VCC vào Adapter +5 V và đưa từng DO qua bộ chia áp dưới đây. Không đưa DO 5 V trực tiếp vào ESP32.
+
+### Chia áp cho tín hiệu cổng cấp 5 V
+
+Mỗi tín hiệu `OUT` hoặc `DO` cấp 5 V có một bộ chia riêng. Chỉ nối điểm `●` vào một GPIO tương ứng trong bảng.
 
 ```text
-LM393 OUT ── 10 kΩ ── 10 kΩ ──●── GPIO21 hoặc GPIO22
+OUT/DO ── 10 kΩ ── 10 kΩ ──●── GPIO tương ứng
                                 │
                               10 kΩ
                                 │
@@ -93,9 +106,17 @@ LM393 OUT ── 10 kΩ ── 10 kΩ ──●── GPIO21 hoặc GPIO22
                      Adapter GND/ESP32 GND
 ```
 
-Mỗi cảm biến cổng dùng 5 điện trở `10 kΩ`: hai con từ OUT tới điểm `●`, ba con từ điểm `●` xuống GND.
+Mỗi bộ chia dùng 5 điện trở 10 kΩ: hai con từ OUT/DO tới điểm `●`, ba con từ điểm `●` xuống GND. Hai module cũ dùng 10 con; nếu cả hai TCRT5000 cũng cấp 5 V thì cộng thêm 10 con.
 
-Không nối chung hai chân OUT.
+Đo tại điểm `●` so với GND. Với nguồn 5 V, kiểm tra trước khi nối GPIO rằng mức cao không vượt 3,3 V. Khi thử với firmware, kiểm tra lại hai mức tại GPIO: khi có xe gần 0 V và không quá khoảng 0,8 V (LOW), khi không có xe khoảng 2,5–3,3 V (HIGH). Nếu hai mức không đạt, ngắt tín hiệu và kiểm tra lại module, nguồn và bộ chia. Không nối chung các chân OUT/DO.
+
+### Thử hai cảm biến sau barie
+
+1. Ngắt nguồn servo và nạp firmware thử cổng `firmware/hardware_tests/esp32_gate_test/esp32_gate_test.ino`.
+2. Đưa xe mẫu qua từng TCRT5000 và mở Serial Monitor. Làn vào phải thấy `[ENTRY PASSAGE] DETECTED` rồi `CLEAR`; làn ra phải thấy `[EXIT PASSAGE] DETECTED` rồi `CLEAR`. Cả firmware thử và firmware chính đều đọc LOW là có xe. Nếu log đảo chiều, kiểm tra cực tính DO của module trước khi bật nguồn servo.
+3. TCRT5000 là cảm biến phản xạ tầm rất gần và phụ thuộc bề mặt xe. Căn biến trở với chính xe mẫu, đặt cảm biến để tín hiệu giữ ổn định lúc xe đi qua và chỉ về `CLEAR` sau khi đuôi xe đã qua thanh chắn. Nếu không giữ được tín hiệu ổn định ở vị trí lắp, dùng cảm biến chắn tia hoặc cảm biến có tầm phù hợp hơn.
+
+Tham khảo [sơ đồ module TCRT5000](https://www.100y.com.tw/pdf_file/54-TCRT5000-Module.pdf), [đặc tính phản xạ TCRT5000](https://www.vishay.com/docs/83760/tcrt5000.pdf) và [mức logic ESP32](https://documentation.espressif.com/esp32_datasheet_en.html).
 
 ### Hai servo thanh chắn
 
@@ -108,20 +129,9 @@ Không nối chung hai chân OUT.
 | Cửa ra | Nâu/đen — GND | Buck B OUT- |
 | Cửa ra | Vàng/cam/trắng — Signal | ESP32 số 1 (GATE) GPIO26 |
 
-### Module RFID RC522
+### RC522
 
-| RC522 | ESP32 số 1 (GATE) |
-|---|---|
-| 3.3V | 3V3 |
-| GND | GND |
-| SDA/SS | GPIO5 |
-| SCK | GPIO18 |
-| MOSI | GPIO23 |
-| MISO | GPIO19 |
-| RST | 3V3 |
-| IRQ | Không nối |
-
-RC522 chỉ dùng 3,3 V, không nối vào 5 V.
+Luồng mới xác thực hoàn toàn bằng biển số nên tháo toàn bộ RC522. GPIO18 và GPIO19 được chuyển sang hai cảm biến sau barie như bảng trên; GPIO5 và GPIO23 để trống.
 
 ### UART giữa ESP32 số 1 (GATE) và Arduino
 
@@ -223,8 +233,7 @@ Gas AO ── 10 kΩ ── 10 kΩ ──●── ESP32 số 2 (FIRE) GPIO32
                   Adapter GND/ESP32 GND
 ```
 
-Với cấu hình cảm biến lửa dùng `3V3`, tổng cộng cần 18 điện trở `10 kΩ`: 10 con
-cho hai LM393 cổng, 3 con cho UART và 5 con cho gas.
+Với bốn cảm biến lửa và hai TCRT5000 đều dùng 3,3 V, tổng cộng cần 18 điện trở 10 kΩ: 10 con cho hai cảm biến 3 chân trước barie, 3 con cho UART và 5 con cho gas. Cộng thêm 5 con cho mỗi TCRT5000 chuyển sang nguồn 5 V.
 
 ### Một servo hướng vòi phun
 
@@ -313,7 +322,7 @@ Không cần điện trở ngoài vì firmware dùng `INPUT_PULLUP`.
 3. Đo Buck B đúng `4,9–5,0 V` trước khi nối servo/bơm.
 4. Xác nhận Adapter +5 V không nối với Buck B OUT+.
 5. Xác nhận Adapter GND, Buck B OUT-, ESP32 số 1 (GATE) GND, ESP32 số 2 (FIRE) GND và Arduino GND đã chung nhau.
-6. RC522 phải nhận 3,3 V.
+6. Xác nhận RC522 đã tháo khỏi ESP32 GATE. GPIO18 nhận DO của TCRT5000 làn vào, GPIO19 nhận DO của TCRT5000 làn ra; cả hai chân AO bỏ trống.
 7. Điện áp tại mọi GPIO ESP32 không được vượt 3,3 V.
-8. ESP32 số 1 (GATE) chỉ nối thiết bị cổng/RFID/Arduino; ESP32 số 2 (FIRE) chỉ nối thiết bị PCCC.
-9. Thử cảm biến và servo trước; thử relay không tải trước; cuối cùng mới nối bơm và còi.
+8. ESP32 số 1 (GATE) chỉ nối thiết bị cổng/Arduino; ESP32 số 2 (FIRE) chỉ nối thiết bị PCCC.
+9. Thử riêng đủ bốn cảm biến và hai servo trước; thử relay không tải trước; cuối cùng mới nối bơm và còi.

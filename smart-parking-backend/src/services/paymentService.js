@@ -6,6 +6,17 @@ const { getPricingConfig } = require('../config/pricing');
 const { sendGateCommand } = require('./gateControlService');
 
 const PENDING_STATUSES = ['PENDING', 'PROCESSING'];
+const QR_ELIGIBLE_STATUSES = [...PENDING_STATUSES, 'FAILED', 'EXPIRED'];
+
+async function paymentTransaction(run) {
+    for (let attempt = 0; ; attempt++) {
+        try {
+            return await prisma.$transaction(run, { isolationLevel: 'Serializable' });
+        } catch (error) {
+            if (error.code !== 'P2034' || attempt === 2) throw error;
+        }
+    }
+}
 
 function calculateParkingFee(entryTime, checkoutTime = new Date()) {
     const entry = new Date(entryTime);
@@ -84,22 +95,27 @@ const paymentInclude = {
     },
 };
 
+function withoutCheckoutToken({ checkoutToken, ...payment }) {
+    return payment;
+}
+
 async function listPayments(query = {}) {
     const status = typeof query.status === 'string' ? query.status.trim().toUpperCase() : '';
     const validStatuses = new Set(['PENDING', 'PROCESSING', 'SUCCESS', 'FAILED', 'EXPIRED', 'REFUNDED']);
     const take = Math.min(100, Math.max(1, Number(query.limit) || 50));
-    return prisma.payment.findMany({
+    const payments = await prisma.payment.findMany({
         where: status && validStatuses.has(status) ? { paymentStatus: status } : undefined,
         include: paymentInclude,
         orderBy: { createdAt: 'desc' },
         take,
     });
+    return payments.map(withoutCheckoutToken);
 }
 
 async function getPayment(id) {
     const payment = await prisma.payment.findUnique({ where: { id }, include: paymentInclude });
     if (!payment) throw new AppError('Không tìm thấy giao dịch thanh toán.', 404);
-    return payment;
+    return withoutCheckoutToken(payment);
 }
 
 async function getCheckoutByToken(token) {
@@ -107,11 +123,7 @@ async function getCheckoutByToken(token) {
     if (!payment) throw new AppError('Mã thanh toán không tồn tại.', 404);
 
     if (payment.paymentStatus === 'PROCESSING' && payment.expiresAt && payment.expiresAt < new Date()) {
-        return prisma.payment.update({
-            where: { id: payment.id },
-            data: { paymentStatus: 'EXPIRED' },
-            include: paymentInclude,
-        });
+        return { ...payment, paymentStatus: 'EXPIRED' };
     }
     return payment;
 }
@@ -127,18 +139,28 @@ function resolveFrontendUrl(requestOrigin) {
     }
 }
 
-async function createQrSandbox(id, requestOrigin) {
-    const payment = await getPayment(id);
+async function ensureQrSandbox(tx, payment, requestOrigin) {
     if (payment.paymentStatus === 'SUCCESS') return { payment, checkoutUrl: null, duplicate: true };
+    if (!QR_ELIGIBLE_STATUSES.includes(payment.paymentStatus) ||
+        payment.ParkingSession?.status !== 'ACTIVE' ||
+        payment.ParkingSession.GatePassageEvent?.[0]?.result !== 'PENDING') {
+        throw new AppError('Giao dịch không còn chờ thanh toán ở cổng ra.', 409);
+    }
+
+    const checkoutUrl = (token) => `${resolveFrontendUrl(requestOrigin)}/#/checkout/${token}`;
+    if (payment.provider === 'QR_SANDBOX' && payment.paymentStatus === 'PROCESSING' &&
+        payment.checkoutToken && payment.expiresAt > new Date()) {
+        return { payment, checkoutUrl: checkoutUrl(payment.checkoutToken), duplicate: true };
+    }
 
     const config = getPricingConfig();
     const checkoutToken = crypto.randomUUID();
-    const providerOrderId = `QR-SANDBOX-${payment.id}-${Date.now()}`;
+    const providerOrderId = `QR-SANDBOX-${payment.id}-${checkoutToken}`;
     const expiresAt = new Date(Date.now() + config.qrExpiresMinutes * 60000);
-    const updated = await prisma.payment.update({
-        where: { id },
+    const updated = await tx.payment.update({
+        where: { id: payment.id },
         data: {
-            paymentMethod: 'VNPAY',
+            paymentMethod: 'QR_SANDBOX',
             paymentStatus: 'PROCESSING',
             provider: 'QR_SANDBOX',
             providerOrderId,
@@ -148,21 +170,64 @@ async function createQrSandbox(id, requestOrigin) {
         },
         include: paymentInclude,
     });
-    const frontendUrl = resolveFrontendUrl(requestOrigin);
-    const checkoutUrl = `${frontendUrl}/#/checkout/${checkoutToken}`;
-    realtime.emit('payment_status_changed', { payment: updated, checkoutUrl });
-    return { payment: updated, checkoutUrl, duplicate: false };
+    return { payment: updated, checkoutUrl: checkoutUrl(checkoutToken), duplicate: false };
 }
 
-async function finalizePayment(id, { method, provider, providerTransactionId, confirmedBy }) {
-    const result = await prisma.$transaction(async (tx) => {
-        const payment = await tx.payment.findUnique({
-            where: { id },
+async function createQrSandbox(id, requestOrigin) {
+    const result = await paymentTransaction(async (tx) => {
+        const payment = await tx.payment.findUnique({ where: { id }, include: paymentInclude });
+        if (!payment) throw new AppError('Không tìm thấy giao dịch thanh toán.', 404);
+        return ensureQrSandbox(tx, payment, requestOrigin);
+    });
+    if (!result.duplicate) realtime.emit('payment_status_changed', result);
+    return result;
+}
+
+async function getKioskCheckout(requestOrigin) {
+    return paymentTransaction(async (tx) => {
+        const payment = await tx.payment.findFirst({
+            where: {
+                paymentStatus: { in: QR_ELIGIBLE_STATUSES },
+                ParkingSession: {
+                    status: 'ACTIVE',
+                    GatePassageEvent: { some: {
+                        direction: 'EXIT', result: 'PENDING',
+                        Gate: { direction: 'EXIT', state: 'CLOSED' },
+                    } },
+                },
+            },
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
             include: paymentInclude,
         });
-        if (!payment) throw new AppError('Không tìm thấy giao dịch thanh toán.', 404);
+        if (!payment || payment.ParkingSession.GatePassageEvent[0]?.result !== 'PENDING') return null;
+        const result = await ensureQrSandbox(tx, payment, requestOrigin);
+        return {
+            id: result.payment.id,
+            plate: result.payment.ParkingSession.Vehicle?.licensePlate ?? null,
+            amount: result.payment.amount,
+            token: result.payment.checkoutToken,
+            checkoutUrl: result.checkoutUrl,
+        };
+    });
+}
+
+async function finalizePayment(where, { method, provider, providerTransactionId, confirmedBy }) {
+    const result = await paymentTransaction(async (tx) => {
+        const payment = await tx.payment.findUnique({
+            where,
+            include: paymentInclude,
+        });
+        if (!payment) throw new AppError(where.checkoutToken ? 'Mã QR không còn hiệu lực.' : 'Không tìm thấy giao dịch thanh toán.', 404);
         if (payment.paymentStatus === 'SUCCESS') {
             return { payment, session: payment.ParkingSession, duplicate: true };
+        }
+        if (where.checkoutToken) {
+            if (payment.paymentStatus === 'EXPIRED' || (payment.expiresAt && payment.expiresAt <= new Date())) {
+                throw new AppError('Mã QR đã hết hạn. Vui lòng quét mã mới.', 410);
+            }
+            if (!PENDING_STATUSES.includes(payment.paymentStatus) || payment.provider !== 'QR_SANDBOX') {
+                throw new AppError('Giao dịch QR không ở trạng thái có thể thanh toán.', 409);
+            }
         }
 
         const session = payment.ParkingSession;
@@ -178,7 +243,7 @@ async function finalizePayment(id, { method, provider, providerTransactionId, co
 
         const paidAt = new Date();
         const updatedPayment = await tx.payment.update({
-            where: { id },
+            where: { id: payment.id },
             data: {
                 paymentMethod: method,
                 paymentStatus: 'SUCCESS',
@@ -192,10 +257,8 @@ async function finalizePayment(id, { method, provider, providerTransactionId, co
         await tx.parkingSession.update({
             where: { id: session.id },
             data: {
-                exitTime: paidAt,
                 exitImage: exitEvent.imageUrl,
                 exitGate: gate.gateCode,
-                status: 'COMPLETED',
             },
         });
         if (session.CardAssignment) {
@@ -224,7 +287,7 @@ async function finalizePayment(id, { method, provider, providerTransactionId, co
             },
         });
         return { payment: updatedPayment, session: completeSession, event: exitEvent, gate, duplicate: false };
-    }, { isolationLevel: 'Serializable' });
+    });
 
     if (result.duplicate) return result;
     result.command = await sendGateCommand(result.gate, 'OPEN', {
@@ -233,12 +296,12 @@ async function finalizePayment(id, { method, provider, providerTransactionId, co
         amount: Number(result.payment.amount),
     });
     realtime.emit('payment_status_changed', result);
-    realtime.emit('vehicle_exited', result);
+    realtime.emit('exit_authorized', result);
     return result;
 }
 
 async function confirmCash(id, confirmedBy = 'OPERATOR') {
-    return finalizePayment(id, {
+    return finalizePayment({ id }, {
         method: 'CASH',
         provider: 'CASH_DESK',
         providerTransactionId: `CASH-${id}-${Date.now()}`,
@@ -247,15 +310,7 @@ async function confirmCash(id, confirmedBy = 'OPERATOR') {
 }
 
 async function confirmQrSandbox(token) {
-    const payment = await getCheckoutByToken(token);
-    if (payment.paymentStatus === 'SUCCESS') return { payment, session: payment.ParkingSession, duplicate: true };
-    if (payment.paymentStatus === 'EXPIRED' || (payment.expiresAt && payment.expiresAt < new Date())) {
-        throw new AppError('Mã QR đã hết hạn. Vui lòng tạo lại giao dịch.', 410);
-    }
-    if (!PENDING_STATUSES.includes(payment.paymentStatus) || payment.provider !== 'QR_SANDBOX') {
-        throw new AppError('Giao dịch QR không ở trạng thái có thể thanh toán.', 409);
-    }
-    return finalizePayment(payment.id, {
+    return finalizePayment({ checkoutToken: token }, {
         method: 'QR_SANDBOX',
         provider: 'QR_SANDBOX',
         providerTransactionId: `SANDBOX-PAID-${Date.now()}`,
@@ -270,6 +325,7 @@ module.exports = {
     getPayment,
     getCheckoutByToken,
     createQrSandbox,
+    getKioskCheckout,
     confirmCash,
     confirmQrSandbox,
 };

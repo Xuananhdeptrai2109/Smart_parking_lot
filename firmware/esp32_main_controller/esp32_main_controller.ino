@@ -2,7 +2,7 @@
  * SMART PARKING - ESP32 GATE + PARKING CONTROLLER
  *
  * ESP32 số 1 quản lý:
- * - 2 cảm biến xe, 2 servo barrier và 1 RC522.
+ * - 4 cảm biến cổng (trước/sau mỗi barrier) và 2 servo barrier.
  * - UART với Arduino Uno giữ 4 cảm biến + LED bãi đỗ.
  * - Phối hợp ESP32-CAM qua MQTT.
  * - Wi-Fi/MQTT kết nối backend.
@@ -10,15 +10,13 @@
  * Phần PCCC đã chuyển sang ESP32 số 2 chạy esp32_fire_controller.ino.
  *
  * Board Arduino IDE: DOIT ESP32 DEVKIT V1.
- * Libraries: PubSubClient, ArduinoJson, MFRC522, ESP32Servo.
+ * Libraries: PubSubClient, ArduinoJson, ESP32Servo.
  * Sửa WIFI_SSID, WIFI_PASSWORD và MQTT_HOST trước khi nạp.
  */
 
 #include <WiFi.h>
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
-#include <SPI.h>
-#include <MFRC522.h>
 #include <ESP32Servo.h>
 #include "mqtt_credentials.h"
 #include "wifi_credentials.h"
@@ -29,24 +27,23 @@ const char *TOPIC_PREFIX = "smart-parking";
 
 // ==================== PIN MAP ====================
 // Gate sensors: digital input.
-const uint8_t ENTRY_SENSOR_PIN = 21;
-const uint8_t EXIT_SENSOR_PIN = 22;
+const uint8_t ENTRY_APPROACH_SENSOR_PIN = 21;
+const uint8_t EXIT_APPROACH_SENSOR_PIN = 22;
+// GPIO18/19 trước đây thuộc RC522, nay dùng cho cảm biến sau barrier.
+const uint8_t ENTRY_PASSAGE_SENSOR_PIN = 18;
+const uint8_t EXIT_PASSAGE_SENSOR_PIN = 19;
 
 // Gate servos.
 // GPIO27 thay cho GPIO25 de tranh chan tin hieu dang co dau hieu bat on.
 const uint8_t ENTRY_SERVO_PIN = 27;
 const uint8_t EXIT_SERVO_PIN = 26;
 
-// RC522 VSPI: SS=5, SCK=18, MISO=19, MOSI=23. RST nối cố định 3V3.
-const uint8_t RFID_SS_PIN = 5;
-const uint8_t RFID_RST_UNUSED = 0xFF;
-
 // UART2 tới Arduino Uno. GPIO32 thay GPIO16 vì đường RX cũ không nhận dữ liệu.
 const uint8_t UNO_RX_PIN = 32;
 const uint8_t UNO_TX_PIN = 17;
 
 // ==================== SETTINGS ====================
-// Test mode: bypass ESP32-CAM but keep real sensors, RFID, MQTT, backend and DB.
+// Test mode: bypass ESP32-CAM but keep real sensors, MQTT, backend and DB.
 // Set false after PLATE_RECOGNIZER_TOKEN is configured on AWS and ESP32-CAM
 // has USE_MOCK_ANPR=false.
 const bool USE_MOCK_CAMERA = false;
@@ -57,9 +54,8 @@ const int GATE_OPEN_ANGLE = 90;
 const int SERVO_MIN_PULSE_US = 600;
 const int SERVO_MAX_PULSE_US = 2300;
 const unsigned long SERVO_MOVE_TIME_MS = 900;
-// Keep the barrier open long enough for the vehicle to pass. The sensor must
-// also be CLEAR before the gate is allowed to close.
-const unsigned long GATE_MIN_OPEN_MS = 5000;
+// Vehicle must stay at the approach sensor for this long before capture.
+const unsigned long CAPTURE_DELAY_MS = 3000;
 // Cloud ANPR can need 20-30 seconds for one attempt. Allow enough time for
 // several attempts instead of cancelling a valid card scan after one failure.
 const unsigned long ACCESS_TIMEOUT_MS = 90000;
@@ -71,7 +67,6 @@ const unsigned long HEARTBEAT_INTERVAL_MS = 15000;
 
 WiFiClient wifiClient;
 PubSubClient mqtt(wifiClient);
-MFRC522 rfid(RFID_SS_PIN, RFID_RST_UNUSED);
 Servo entryServo;
 Servo exitServo;
 
@@ -136,7 +131,6 @@ struct PendingAccess {
   bool requestPublished = false;
   String direction;
   String eventId;
-  String rfidUid;
   String imageUrl;
   String plate;
   unsigned long startedAt = 0;
@@ -146,14 +140,22 @@ struct PendingAccess {
 };
 
 PendingAccess pendingAccess;
-bool entryRawDetected = false;
-bool exitRawDetected = false;
-bool entryStableDetected = false;
-bool exitStableDetected = false;
-bool entrySensorArmed = false;
-bool exitSensorArmed = false;
-unsigned long entryRawChangedAt = 0;
-unsigned long exitRawChangedAt = 0;
+bool entryApproachRawDetected = false;
+bool exitApproachRawDetected = false;
+bool entryApproachStableDetected = false;
+bool exitApproachStableDetected = false;
+bool entryPassageRawDetected = false;
+bool exitPassageRawDetected = false;
+bool entryPassageStableDetected = false;
+bool exitPassageStableDetected = false;
+bool entryApproachArmed = false;
+bool exitApproachArmed = false;
+bool entryPassageSeen = false;
+bool exitPassageSeen = false;
+unsigned long entryApproachRawChangedAt = 0;
+unsigned long exitApproachRawChangedAt = 0;
+unsigned long entryPassageRawChangedAt = 0;
+unsigned long exitPassageRawChangedAt = 0;
 bool entryGateOpen = false;
 bool exitGateOpen = false;
 unsigned long entryOpenedAt = 0;
@@ -240,6 +242,7 @@ void openGate(bool entry) {
     entryServoDetachAt = 0;
     entryServo.write(GATE_OPEN_ANGLE);
     entryGateOpen = true;
+    entryPassageSeen = entryPassageStableDetected;
     entryOpenedAt = millis();
     Serial.printf("[SERVO] ENTRY OPEN angle=%d GPIO=%u\n", GATE_OPEN_ANGLE, ENTRY_SERVO_PIN);
     publishGateState("ENTRY_GATE", "GATE_ENTRY_SERVO", "OPEN", lastEntryPassageEvent);
@@ -248,6 +251,7 @@ void openGate(bool entry) {
     exitServoDetachAt = 0;
     exitServo.write(GATE_OPEN_ANGLE);
     exitGateOpen = true;
+    exitPassageSeen = exitPassageStableDetected;
     exitOpenedAt = millis();
     Serial.printf("[SERVO] EXIT OPEN angle=%d GPIO=%u\n", GATE_OPEN_ANGLE, EXIT_SERVO_PIN);
     publishGateState("EXIT_GATE", "GATE_EXIT_SERVO", "OPEN", lastExitPassageEvent);
@@ -287,29 +291,15 @@ void beginAccess(const String &direction) {
   pendingAccess.direction = direction;
   pendingAccess.eventId = makeEventId(direction == "ENTRY" ? "entry" : "exit");
   pendingAccess.startedAt = millis();
-  Serial.printf("[ACCESS] %s event=%s waiting for RFID before camera\n",
-                direction.c_str(), pendingAccess.eventId.c_str());
-}
-
-String readRfidUid() {
-  if (!rfid.PICC_IsNewCardPresent() || !rfid.PICC_ReadCardSerial()) return "";
-  String uid;
-  for (byte i = 0; i < rfid.uid.size; i++) {
-    if (rfid.uid.uidByte[i] < 0x10) uid += "0";
-    uid += String(rfid.uid.uidByte[i], HEX);
-  }
-  uid.toUpperCase();
-  rfid.PICC_HaltA();
-  rfid.PCD_StopCrypto1();
-  return uid;
+  Serial.printf("[ACCESS] %s event=%s vehicle stable; camera in %lu ms\n",
+                direction.c_str(), pendingAccess.eventId.c_str(), CAPTURE_DELAY_MS);
 }
 
 void publishAccessRequest() {
-  if (!pendingAccess.active || !pendingAccess.cameraReady || !pendingAccess.rfidUid.length()) return;
+  if (!pendingAccess.active || !pendingAccess.cameraReady) return;
 
   StaticJsonDocument<1024> doc;
   doc["eventId"] = pendingAccess.eventId;
-  doc["rfidUid"] = pendingAccess.rfidUid;
   doc["imageUrl"] = pendingAccess.imageUrl;
   doc["cameraDeviceCode"] = "CAMERA_MAIN";
 
@@ -326,9 +316,9 @@ void publishAccessRequest() {
   }
   pendingAccess.requestPublished = published;
   pendingAccess.lastPublishAt = millis();
-  Serial.printf("[ACCESS] Publish %s event=%s plate=%s rfid=%s result=%s\n",
+  Serial.printf("[ACCESS] Publish %s event=%s plate=%s result=%s\n",
                 pendingAccess.direction.c_str(), pendingAccess.eventId.c_str(),
-                pendingAccess.plate.c_str(), pendingAccess.rfidUid.c_str(),
+                pendingAccess.plate.c_str(),
                 published ? "OK" : "FAILED");
 }
 
@@ -380,92 +370,120 @@ void handleGateCommand(const String &incomingTopic, JsonDocument &doc) {
 }
 
 void handleGateSensors() {
-  bool newEntryRaw = digitalRead(ENTRY_SENSOR_PIN) == LOW;
-  bool newExitRaw = digitalRead(EXIT_SENSOR_PIN) == LOW;
+  bool newEntryApproachRaw = digitalRead(ENTRY_APPROACH_SENSOR_PIN) == LOW;
+  bool newExitApproachRaw = digitalRead(EXIT_APPROACH_SENSOR_PIN) == LOW;
+  bool newEntryPassageRaw = digitalRead(ENTRY_PASSAGE_SENSOR_PIN) == LOW;
+  bool newExitPassageRaw = digitalRead(EXIT_PASSAGE_SENSOR_PIN) == LOW;
   unsigned long now = millis();
 
-  if (newEntryRaw != entryRawDetected) {
-    entryRawDetected = newEntryRaw;
-    entryRawChangedAt = now;
+  if (newEntryApproachRaw != entryApproachRawDetected) {
+    entryApproachRawDetected = newEntryApproachRaw;
+    entryApproachRawChangedAt = now;
   }
-  if (newExitRaw != exitRawDetected) {
-    exitRawDetected = newExitRaw;
-    exitRawChangedAt = now;
+  if (newExitApproachRaw != exitApproachRawDetected) {
+    exitApproachRawDetected = newExitApproachRaw;
+    exitApproachRawChangedAt = now;
+  }
+  if (newEntryPassageRaw != entryPassageRawDetected) {
+    entryPassageRawDetected = newEntryPassageRaw;
+    entryPassageRawChangedAt = now;
+  }
+  if (newExitPassageRaw != exitPassageRawDetected) {
+    exitPassageRawDetected = newExitPassageRaw;
+    exitPassageRawChangedAt = now;
   }
 
-  if (entryRawDetected != entryStableDetected &&
-      now - entryRawChangedAt >= SENSOR_DEBOUNCE_MS) {
-    entryStableDetected = entryRawDetected;
-    Serial.printf("[SENSOR] ENTRY %s GPIO=%u\n",
-                  entryStableDetected ? "DETECTED" : "CLEAR", ENTRY_SENSOR_PIN);
-    if (entryStableDetected) {
-      if (entrySensorArmed) beginAccess("ENTRY");
-      entrySensorArmed = false;
+  if (entryApproachRawDetected != entryApproachStableDetected &&
+      now - entryApproachRawChangedAt >= SENSOR_DEBOUNCE_MS) {
+    entryApproachStableDetected = entryApproachRawDetected;
+    Serial.printf("[SENSOR] ENTRY APPROACH %s GPIO=%u\n",
+                  entryApproachStableDetected ? "DETECTED" : "CLEAR",
+                  ENTRY_APPROACH_SENSOR_PIN);
+    if (entryApproachStableDetected) {
+      if (entryApproachArmed) beginAccess("ENTRY");
+      entryApproachArmed = false;
     } else {
-      entrySensorArmed = true;
+      entryApproachArmed = true;
+      if (pendingAccess.active && pendingAccess.direction == "ENTRY" &&
+          pendingAccess.lastCameraRequestAt == 0) {
+        Serial.println("[ACCESS] ENTRY cancelled before 3-second capture delay");
+        resetPendingAccess();
+      }
     }
   }
 
-  if (exitRawDetected != exitStableDetected &&
-      now - exitRawChangedAt >= SENSOR_DEBOUNCE_MS) {
-    exitStableDetected = exitRawDetected;
-    Serial.printf("[SENSOR] EXIT %s GPIO=%u\n",
-                  exitStableDetected ? "DETECTED" : "CLEAR", EXIT_SENSOR_PIN);
-    if (exitStableDetected) {
-      if (exitSensorArmed) beginAccess("EXIT");
-      exitSensorArmed = false;
+  if (exitApproachRawDetected != exitApproachStableDetected &&
+      now - exitApproachRawChangedAt >= SENSOR_DEBOUNCE_MS) {
+    exitApproachStableDetected = exitApproachRawDetected;
+    Serial.printf("[SENSOR] EXIT APPROACH %s GPIO=%u\n",
+                  exitApproachStableDetected ? "DETECTED" : "CLEAR",
+                  EXIT_APPROACH_SENSOR_PIN);
+    if (exitApproachStableDetected) {
+      if (exitApproachArmed) beginAccess("EXIT");
+      exitApproachArmed = false;
     } else {
-      exitSensorArmed = true;
+      exitApproachArmed = true;
+      if (pendingAccess.active && pendingAccess.direction == "EXIT" &&
+          pendingAccess.lastCameraRequestAt == 0) {
+        Serial.println("[ACCESS] EXIT cancelled before 3-second capture delay");
+        resetPendingAccess();
+      }
     }
   }
 
-  // Do not close while the sensor still sees a vehicle. Even if the sensor
-  // became clear before the cloud command arrived, keep the gate open for at
-  // least five seconds so the vehicle has enough time to pass.
-  if (entryGateOpen && !entryStableDetected &&
-      now - entryOpenedAt >= GATE_MIN_OPEN_MS) {
-    closeGate(true);
+  if (entryPassageRawDetected != entryPassageStableDetected &&
+      now - entryPassageRawChangedAt >= SENSOR_DEBOUNCE_MS) {
+    entryPassageStableDetected = entryPassageRawDetected;
+    Serial.printf("[SENSOR] ENTRY PASSAGE %s GPIO=%u\n",
+                  entryPassageStableDetected ? "DETECTED" : "CLEAR",
+                  ENTRY_PASSAGE_SENSOR_PIN);
+    if (entryGateOpen && entryPassageStableDetected) {
+      entryPassageSeen = true;
+    } else if (entryGateOpen && entryPassageSeen) {
+      Serial.println("[GATE] ENTRY vehicle cleared passage sensor -> CLOSE");
+      closeGate(true);
+    }
   }
-  if (exitGateOpen && !exitStableDetected &&
-      now - exitOpenedAt >= GATE_MIN_OPEN_MS) {
-    closeGate(false);
+
+  if (exitPassageRawDetected != exitPassageStableDetected &&
+      now - exitPassageRawChangedAt >= SENSOR_DEBOUNCE_MS) {
+    exitPassageStableDetected = exitPassageRawDetected;
+    Serial.printf("[SENSOR] EXIT PASSAGE %s GPIO=%u\n",
+                  exitPassageStableDetected ? "DETECTED" : "CLEAR",
+                  EXIT_PASSAGE_SENSOR_PIN);
+    if (exitGateOpen && exitPassageStableDetected) {
+      exitPassageSeen = true;
+    } else if (exitGateOpen && exitPassageSeen) {
+      Serial.println("[GATE] EXIT vehicle cleared passage sensor -> CLOSE");
+      closeGate(false);
+    }
   }
 }
 
 void handlePendingAccess() {
   if (!pendingAccess.active) return;
 
-  String uid = readRfidUid();
-  if (uid.length()) {
-    bool firstCardRead = !pendingAccess.rfidUid.length();
-    pendingAccess.rfidUid = uid;
-    Serial.printf("[RFID] %s\n", uid.c_str());
-    if (firstCardRead && !pendingAccess.cameraReady) {
-      if (USE_MOCK_CAMERA) {
-        applyMockCameraResult();
-      } else {
-        requestCameraCapture();
-      }
-    }
-  }
-
   unsigned long now = millis();
   if (now - pendingAccess.startedAt > ACCESS_TIMEOUT_MS) {
-    Serial.printf("[ACCESS] TIMEOUT %s event=%s camera=%s rfid=%s\n",
+    Serial.printf("[ACCESS] TIMEOUT %s event=%s camera=%s\n",
                   pendingAccess.direction.c_str(), pendingAccess.eventId.c_str(),
-                  pendingAccess.cameraReady ? "READY" : "MISSING",
-                  pendingAccess.rfidUid.length() ? pendingAccess.rfidUid.c_str() : "MISSING");
+                  pendingAccess.cameraReady ? "READY" : "MISSING");
     resetPendingAccess();
     return;
   }
 
-  if (!USE_MOCK_CAMERA && pendingAccess.rfidUid.length() &&
-      !pendingAccess.cameraReady &&
-      now - pendingAccess.lastCameraRequestAt >= CAMERA_RETRY_MS) {
-    requestCameraCapture();
+  if (!pendingAccess.cameraReady && now - pendingAccess.startedAt >= CAPTURE_DELAY_MS) {
+    if (USE_MOCK_CAMERA && pendingAccess.lastCameraRequestAt == 0) {
+      pendingAccess.lastCameraRequestAt = now;
+      applyMockCameraResult();
+    } else if (!USE_MOCK_CAMERA &&
+               (pendingAccess.lastCameraRequestAt == 0 ||
+                now - pendingAccess.lastCameraRequestAt >= CAMERA_RETRY_MS)) {
+      requestCameraCapture();
+    }
   }
 
-  if (pendingAccess.cameraReady && pendingAccess.rfidUid.length() &&
+  if (pendingAccess.cameraReady &&
       (!pendingAccess.requestPublished || now - pendingAccess.lastPublishAt > ACCESS_RETRY_MS)) {
     publishAccessRequest();
   }
@@ -597,20 +615,30 @@ void setup() {
   }
   Serial2.begin(9600, SERIAL_8N1, UNO_RX_PIN, UNO_TX_PIN);
 
-  pinMode(ENTRY_SENSOR_PIN, INPUT_PULLUP);
-  pinMode(EXIT_SENSOR_PIN, INPUT_PULLUP);
+  pinMode(ENTRY_APPROACH_SENSOR_PIN, INPUT_PULLUP);
+  pinMode(EXIT_APPROACH_SENSOR_PIN, INPUT_PULLUP);
+  pinMode(ENTRY_PASSAGE_SENSOR_PIN, INPUT_PULLUP);
+  pinMode(EXIT_PASSAGE_SENSOR_PIN, INPUT_PULLUP);
 
-  entryRawDetected = digitalRead(ENTRY_SENSOR_PIN) == LOW;
-  exitRawDetected = digitalRead(EXIT_SENSOR_PIN) == LOW;
-  entryStableDetected = entryRawDetected;
-  exitStableDetected = exitRawDetected;
-  entrySensorArmed = !entryStableDetected;
-  exitSensorArmed = !exitStableDetected;
-  entryRawChangedAt = millis();
-  exitRawChangedAt = millis();
-  Serial.printf("[SENSOR] Initial ENTRY=%s EXIT=%s; blocked sensor must become CLEAR before rearming\n",
-                entryStableDetected ? "DETECTED" : "CLEAR",
-                exitStableDetected ? "DETECTED" : "CLEAR");
+  entryApproachRawDetected = digitalRead(ENTRY_APPROACH_SENSOR_PIN) == LOW;
+  exitApproachRawDetected = digitalRead(EXIT_APPROACH_SENSOR_PIN) == LOW;
+  entryPassageRawDetected = digitalRead(ENTRY_PASSAGE_SENSOR_PIN) == LOW;
+  exitPassageRawDetected = digitalRead(EXIT_PASSAGE_SENSOR_PIN) == LOW;
+  entryApproachStableDetected = entryApproachRawDetected;
+  exitApproachStableDetected = exitApproachRawDetected;
+  entryPassageStableDetected = entryPassageRawDetected;
+  exitPassageStableDetected = exitPassageRawDetected;
+  entryApproachArmed = !entryApproachStableDetected;
+  exitApproachArmed = !exitApproachStableDetected;
+  entryApproachRawChangedAt = millis();
+  exitApproachRawChangedAt = millis();
+  entryPassageRawChangedAt = millis();
+  exitPassageRawChangedAt = millis();
+  Serial.printf("[SENSOR] Initial approach ENTRY=%s EXIT=%s | passage ENTRY=%s EXIT=%s\n",
+                entryApproachStableDetected ? "DETECTED" : "CLEAR",
+                exitApproachStableDetected ? "DETECTED" : "CLEAR",
+                entryPassageStableDetected ? "DETECTED" : "CLEAR",
+                exitPassageStableDetected ? "DETECTED" : "CLEAR");
 
   // Initialize one servo at a time to avoid both startup current peaks.
   entryServo.setPeriodHertz(50);
@@ -628,11 +656,6 @@ void setup() {
   exitServo.detach();
   pinMode(EXIT_SERVO_PIN, OUTPUT);
   digitalWrite(EXIT_SERVO_PIN, LOW);
-
-  SPI.begin(18, 19, 23, RFID_SS_PIN);
-  rfid.PCD_Init();
-  delay(100);
-  rfid.PCD_DumpVersionToSerial();
 
   connectWifi();
   mqtt.setServer(MQTT_HOST, MQTT_PORT);
@@ -669,7 +692,10 @@ void loop() {
     lastHeartbeatAt = now;
     publishHeartbeat("GATE_ENTRY_SERVO", "BARRIER_SERVO", "ENTRY_GATE");
     publishHeartbeat("GATE_EXIT_SERVO", "BARRIER_SERVO", "EXIT_GATE");
-    publishHeartbeat("RFID_ENTRY", "RFID_READER", "SHARED_GATE_STATION");
+    publishHeartbeat("GATE_ENTRY_SENSOR", "OBSTACLE_SENSOR", "ENTRY_APPROACH");
+    publishHeartbeat("GATE_ENTRY_PASSAGE_SENSOR", "OBSTACLE_SENSOR", "ENTRY_PASSAGE");
+    publishHeartbeat("GATE_EXIT_SENSOR", "OBSTACLE_SENSOR", "EXIT_APPROACH");
+    publishHeartbeat("GATE_EXIT_PASSAGE_SENSOR", "OBSTACLE_SENSOR", "EXIT_PASSAGE");
   }
 
   delay(5);

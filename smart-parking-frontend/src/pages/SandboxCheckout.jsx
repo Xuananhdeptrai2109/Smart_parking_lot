@@ -14,7 +14,11 @@ export default function SandboxCheckout({ token }) {
       if (!active) return;
       setPayment(data);
       setState(data.paymentStatus === 'SUCCESS' ? 'success' : data.paymentStatus === 'EXPIRED' ? 'expired' : 'ready');
-    }).catch((error) => { if (active) { setMessage(error.message); setState('error'); } });
+    }).catch((error) => {
+      if (!active) return;
+      setMessage(error.message);
+      setState(error.status === 404 || error.status === 410 ? 'expired' : 'error');
+    });
     return () => { active = false; };
   }, [token]);
 
@@ -26,7 +30,7 @@ export default function SandboxCheckout({ token }) {
       setState('success');
     } catch (error) {
       setMessage(error.message);
-      setState(error.status === 410 ? 'expired' : 'error');
+      setState(error.status === 404 || error.status === 410 ? 'expired' : error.status ? 'error' : 'ready');
     }
   }
 
@@ -39,9 +43,9 @@ export default function SandboxCheckout({ token }) {
       <div className={`sandbox-card ${successful ? 'success' : ''}`}>
         <div className="sandbox-brand"><span><QrCode /></span><div><strong>ParkFlow Pay</strong><small>QR SANDBOX · KHÔNG CHUYỂN TIỀN THẬT</small></div></div>
         {successful ? (
-          <div className="sandbox-result"><span><CheckCircle2 size={44} /></span><h1>Thanh toán thành công</h1><p>Backend đã xác nhận giao dịch và gửi lệnh mở cổng ra.</p></div>
+          <div className="sandbox-result"><span><CheckCircle2 size={44} /></span><h1>Thanh toán thành công</h1><p>Vui lòng chờ barie mở trước khi cho xe đi qua.</p></div>
         ) : state === 'expired' ? (
-          <div className="sandbox-result failed"><span><Clock3 size={44} /></span><h1>Mã QR đã hết hạn</h1><p>Vui lòng yêu cầu nhân viên tạo lại QR mới.</p></div>
+          <div className="sandbox-result failed"><span><Clock3 size={44} /></span><h1>Mã QR không còn hiệu lực</h1><p>Vui lòng quét mã mới trên màn hình cổng ra.</p></div>
         ) : state === 'error' ? (
           <div className="sandbox-result failed"><span><XCircle size={44} /></span><h1>Không thể thanh toán</h1><p>{message}</p></div>
         ) : (
@@ -50,7 +54,7 @@ export default function SandboxCheckout({ token }) {
             <div className="sandbox-amount"><span>Số tiền</span><strong>{formatCurrency(payment?.amount)}</strong></div>
             <div className="sandbox-info"><div><span>Mã giao dịch</span><strong>{payment?.providerOrderId || `#${payment?.id}`}</strong></div><div><span>Thời gian vào</span><strong>{formatDateTime(session?.entryTime)}</strong></div><div><span>Hết hạn</span><strong>{formatDateTime(payment?.expiresAt)}</strong></div><div><span>Trạng thái</span><strong>{statusLabel(payment?.paymentStatus)}</strong></div></div>
             {message && <div className="inline-message">{message}</div>}
-            <button className="sandbox-pay-button" disabled={state === 'paying'} onClick={pay}>{state === 'paying' ? <><LoaderCircle className="spinning" />Đang xác nhận…</> : <><ShieldCheck />Thanh toán thử</>}</button>
+            <button className="sandbox-pay-button" disabled={state === 'paying'} onClick={pay}>{state === 'paying' ? <><LoaderCircle className="spinning" />Đang xác nhận…</> : <><ShieldCheck />Xác nhận thanh toán</>}</button>
             <p className="sandbox-disclaimer">Đây là môi trường mô phỏng dành cho đồ án. Không nhập thông tin ngân hàng hoặc ví điện tử thật.</p>
           </>
         )}

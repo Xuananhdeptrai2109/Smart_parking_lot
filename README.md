@@ -2,7 +2,7 @@
 
 Đây là dự án IoT quản lý bãi đỗ xe gồm ba phân hệ chính:
 
-1. Kiểm soát xe vào/ra bằng cảm biến, servo thanh chắn, RFID và camera biển số.
+1. Kiểm soát xe vào/ra tự động bằng bốn cảm biến cổng, servo thanh chắn và camera biển số.
 2. Giám sát bốn vị trí đỗ A1–A4 bằng Arduino, cảm biến vật cản và LED đỏ/xanh.
 3. Phát hiện, định hướng và hỗ trợ chữa cháy bằng một ESP32 độc lập.
 
@@ -46,7 +46,7 @@ Việc phân loại Level 4 dựa trên bốn đặc điểm: có nhiều nút I
          ▼
 ┌──────────────────┐       UART       ┌──────────────────┐
 │ ESP32 số 1 GATE  │◄────────────────►│ Arduino Uno      │
-│ cổng + RFID      │                   │ 4 ô đỗ + 8 LED   │
+│ 4 cảm biến cổng  │                   │ 4 ô đỗ + 8 LED   │
 └────────┬─────────┘                   └──────────────────┘
          │ Wi-Fi/MQTT
          │
@@ -105,7 +105,7 @@ Smart_parking_lot/
 │   │   ├── utils/                    # chuẩn hóa/kiểm tra dữ liệu
 │   │   └── app.js                    # điểm khởi động backend
 │   ├── prisma/                       # schema và seed MySQL
-│   ├── scripts/                      # script đăng ký thẻ RFID
+│   ├── scripts/                      # script vận hành và reset dữ liệu
 │   ├── docs/HARDWARE_PROTOCOL.md     # REST/MQTT payload chi tiết
 │   ├── postman/                      # Postman collection
 │   ├── infrastructure/mosquitto/     # cấu hình MQTT development
@@ -131,7 +131,7 @@ Smart_parking_lot/
 
 | Thiết bị | Chức năng | Firmware | Board Arduino IDE |
 |---|---|---|---|
-| ESP32 số 1 — GATE | Hai cảm biến cổng, hai servo, RC522, cầu UART Arduino | `firmware/esp32_main_controller/esp32_main_controller.ino` | `ESP32 Dev Module` |
+| ESP32 số 1 — GATE | Bốn cảm biến cổng, hai servo, cầu UART Arduino | `firmware/esp32_main_controller/esp32_main_controller.ino` | `DOIT ESP32 DEVKIT V1` |
 | ESP32 số 2 — FIRE | Bốn cảm biến lửa, gas, một servo vòi, relay bơm/còi, nút dừng | `firmware/esp32_fire_controller/esp32_fire_controller.ino` | `ESP32 Dev Module` |
 | ESP32-CAM | Chụp ảnh dùng chung cho làn ra/vào | `firmware/esp32_cam/esp32_cam.ino` | `AI Thinker ESP32-CAM` |
 | Arduino Uno | Bốn cảm biến vị trí và tám LED | `firmware/arduino_parking/arduino_parking.ino` | `Arduino Uno` |
@@ -141,7 +141,6 @@ Thư viện Arduino cần cài:
 - `PubSubClient`
 - `ArduinoJson`
 - `ESP32Servo`
-- `MFRC522`
 - `SoftwareSerial` có sẵn trong Arduino AVR core
 - `esp_camera` có sẵn trong ESP32 Arduino core
 
@@ -198,17 +197,19 @@ Quy tắc nguồn:
 
 ## 5. Kết nối ESP32 số 1 — GATE
 
-### 5.1. Hai cảm biến cổng LM393
+### 5.1. Bốn cảm biến cổng LM393
 
 | Thiết bị | VCC | GND | OUT |
 |---|---|---|---|
-| Cảm biến xe vào | Adapter +5 V | GND chung | chia áp rồi vào GPIO21 |
-| Cảm biến xe ra | Adapter +5 V | GND chung | chia áp rồi vào GPIO22 |
+| Cổng vào — trước barie | Adapter +5 V | GND chung | chia áp rồi vào GPIO21 |
+| Cổng vào — sau barie | Adapter +5 V | GND chung | chia áp rồi vào GPIO18 |
+| Cổng ra — trước barie | Adapter +5 V | GND chung | chia áp rồi vào GPIO22 |
+| Cổng ra — sau barie | Adapter +5 V | GND chung | chia áp rồi vào GPIO19 |
 
 Mỗi chân OUT dùng một bộ chia áp riêng:
 
 ```text
-LM393 OUT ── 10k ── 10k ──●── GPIO21 hoặc GPIO22
+LM393 OUT ── 10k ── 10k ──●── GPIO21/GPIO18/GPIO22/GPIO19
                             │
                            10k
                             │
@@ -219,7 +220,7 @@ LM393 OUT ── 10k ── 10k ──●── GPIO21 hoặc GPIO22
                            GND
 ```
 
-Hai cảm biến dùng tổng cộng 10 điện trở 10 kΩ. Không nối chung hai chân OUT.
+Bốn cảm biến dùng tổng cộng 20 điện trở 10 kΩ. Không nối chung các chân OUT.
 
 ### 5.2. Hai servo thanh chắn
 
@@ -232,18 +233,7 @@ Firmware chính hiện dùng `0°` là đóng và `90°` là mở. Servo đượ
 
 ### 5.3. RC522
 
-| RC522 | ESP32 GATE |
-|---|---|
-| 3.3V | 3V3 |
-| GND | GND |
-| SDA/SS | GPIO5 |
-| SCK | GPIO18 |
-| MOSI | GPIO23 |
-| MISO | GPIO19 |
-| RST | 3V3 |
-| IRQ | Không nối |
-
-RC522 chỉ dùng 3,3 V, tuyệt đối không cấp 5 V.
+Luồng hiện tại không dùng thẻ. Tháo RC522; GPIO18 và GPIO19 được dùng cho hai cảm biến sau barie.
 
 ### 5.4. UART giữa ESP32 GATE và Arduino
 
@@ -586,41 +576,35 @@ https://api.vuaiot.io.vn/health
 
 RDS phải liên kết với EC2 trong cùng VPC và chỉ mở MySQL `3306` từ security group của EC2, không mở database ra `0.0.0.0/0`.
 
-## 13. Dữ liệu RFID hiện tại
+## 13. Đăng ký biển số được phép
 
-Database seed xóa các UID giả `CARD001`–`CARD010` và đăng ký năm thẻ thật:
+Bảng `Vehicle` là danh sách biển số được phép vào bãi. Đăng ký xe bằng API:
 
-| Nhãn | UID ban đầu | Trạng thái khi seed |
-|---|---|---|
-| Thẻ khách 01 | `A9FB4420` | `AVAILABLE` |
-| Thẻ khách 02 | `27B828B0` | `AVAILABLE` |
-| Thẻ khách 03 | `577231B0` | `AVAILABLE` |
-| Thẻ khách 04 | `17C32AB0` | `AVAILABLE` |
-| Thẻ khách 05 | `27A437B0` | `AVAILABLE` |
+```http
+POST /api/v1/access/vehicles
+Content-Type: application/json
 
-Đăng ký thêm thẻ:
-
-```powershell
-npm.cmd run card:register -- UID_CUA_THE "Tên thẻ"
+{"licensePlate":"30A-123.45","vehicleType":"CAR"}
 ```
+
+Xem danh sách bằng `GET /api/v1/access/vehicles`. Xe không tồn tại trong bảng
+`Vehicle` sẽ bị từ chối tại cổng vào.
 
 ## 14. Luồng hoạt động
 
 ### 14.1. Xe vào
 
 ```text
-Cảm biến cổng vào phát hiện xe
-→ ESP32 GATE yêu cầu ESP32-CAM chụp
+Cảm biến trước cổng vào GPIO21 phát hiện xe
+→ xe đứng ổn định 3 giây
+→ ESP32 GATE yêu cầu ESP32-CAM chụp qua MQTT
 → camera/ANPR lấy biển số ở nửa phải
-→ nhân viên lấy một thẻ AVAILABLE, quét RC522 rồi giao cho khách
-→ backend kiểm tra thẻ, biển số, chỗ trống và trạng thái cháy
-→ backend tạo phiên gửi, gán ô FREE đầu tiên, đổi thẻ thành ISSUED
-→ ô chuyển FREE → RESERVED
+→ backend kiểm tra biển số đã đăng ký, chỗ trống và trạng thái cháy
+→ backend tạo phiên gửi theo biển số
 → backend gửi lệnh mở servo cổng vào
-→ cảm biến hết thấy xe khoảng 1,2 giây thì cổng đóng
+→ cảm biến sau cổng vào GPIO18 phát hiện xe đi qua
+→ khi GPIO18 chuyển DETECTED → CLEAR thì cổng đóng
 ```
-
-Thẻ không được random tự động. Backend sử dụng đúng UID vật lý vừa được quét. ESP32 chờ camera và thẻ trong tối đa khoảng 30 giây.
 
 ### 14.2. Xe đỗ
 
@@ -641,16 +625,15 @@ Khi cảm biến không thấy xe liên tục 5 giây, ô chuyển về `FREE`, 
 
 ```text
 Xe rời ô và tới cổng ra
-→ cảm biến cổng ra yêu cầu camera chụp
+→ cảm biến trước cổng ra GPIO22 phát hiện xe đủ 3 giây rồi yêu cầu camera chụp
 → ANPR lấy biển số ở nửa trái
-→ khách trả và quét đúng thẻ đã nhận lúc vào
-→ backend đối chiếu UID, phiên ACTIVE và biển số vào/ra
+→ backend tìm phiên ACTIVE theo biển số
 → backend tính phí từ thời gian vào tới thời điểm yêu cầu ra
 → cổng giữ đóng trong lúc chờ thanh toán
 → nhân viên xác nhận tiền mặt hoặc khách xác nhận QR sandbox
-→ payment SUCCESS, session COMPLETED, thẻ trở lại AVAILABLE
-→ backend gửi lệnh mở cổng ra
-→ xe đi qua và cổng tự đóng
+→ payment SUCCESS, backend gửi lệnh mở cổng ra
+→ cảm biến sau cổng ra GPIO19 phát hiện xe đi qua
+→ GPIO19 chuyển DETECTED → CLEAR, cổng đóng và session chuyển COMPLETED
 ```
 
 Bãi đầy chỉ chặn xe vào, không chặn xe ra.
@@ -684,7 +667,7 @@ Tọa độ quy ước: `SW=(0,0)`, `SE=(4,0)`, `NW=(0,4)`, `NE=(4,4)`.
 
 ### Giai đoạn 1 — không cần backend
 
-1. Nạp `firmware/hardware_tests/esp32_gate_test/esp32_gate_test.ino` để thử hai cảm biến cổng, hai servo và RC522.
+1. Nạp `firmware/hardware_tests/esp32_gate_test/esp32_gate_test.ino` để thử bốn cảm biến cổng và hai servo.
 2. Nạp `firmware/hardware_tests/arduino_parking_test/arduino_parking_test.ino` để thử A1–A4 và tám LED.
 3. Dùng ví dụ `CameraWebServer` để căn nét/góc ESP32-CAM.
 4. Chưa nối tải bơm/còi khi thử relay FIRE lần đầu.
@@ -709,7 +692,7 @@ Tọa độ quy ước: `SW=(0,0)`, `SE=(4,0)`, `NW=(0,4)`, `NE=(4,4)`.
 ## 16. Trạng thái và giới hạn hiện tại
 
 - Bãi đỗ có bốn vị trí A1–A4.
-- Một ESP32-CAM và một RC522 dùng chung cho hai làn; firmware chỉ xử lý một yêu cầu vào hoặc ra tại một thời điểm.
+- Một ESP32-CAM dùng chung cho hai làn; firmware chỉ xử lý một yêu cầu vào hoặc ra tại một thời điểm.
 - Backend, frontend, MQTT và database đã chạy trên AWS; thiết bị thật đã kết nối và gửi dữ liệu thành công.
 - Engine ANPR nằm ngoài repository; backend cloud đóng vai trò xác thực, lưu ảnh và chuyển tiếp tới dịch vụ nhận dạng đã cấu hình.
 - QR là sandbox, chưa tích hợp cổng thanh toán thật.
@@ -726,7 +709,7 @@ Tọa độ quy ước: `SW=(0,0)`, `SE=(4,0)`, `NW=(0,4)`, `NE=(4,4)`.
 2. Đo Buck B đúng 4,9–5,0 V trước khi nối tải.
 3. Xác nhận Adapter +5 V không nối Buck B OUT+.
 4. Xác nhận toàn bộ GND cần thiết đã nối chung.
-5. Xác nhận RC522 chỉ nhận 3,3 V.
+5. Xác nhận bốn ngõ OUT của LM393 đều qua chia áp và không vượt 3,3 V tại GPIO ESP32.
 6. Xác nhận mọi GPIO ESP32 không nhận quá 3,3 V.
 7. Mỗi LED có điện trở 220 Ω riêng.
 8. Không thay dây khi đang cấp nguồn.

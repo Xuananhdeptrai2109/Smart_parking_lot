@@ -2,14 +2,15 @@
 
 ## Data flow
 
-1. A gate sensor creates an `eventId` and publishes a camera capture request.
+1. The approach sensor detects a vehicle continuously for three seconds, then
+   the Gate ESP32 creates an `eventId` and publishes a camera capture request.
 2. The ESP32-CAM captures one shared JPEG for the two lanes.
 3. The camera uploads the JPEG to `POST /api/v1/anpr/recognize` over HTTPS.
 4. The backend stores the original image and calls Plate Recognizer with region `vn`.
 5. For `ENTRY`, the backend selects a plate from the right half of the image. For
    `EXIT`, it selects a plate from the left half.
 6. The camera publishes the image URL and recognized plate to the Gate ESP32 over
-   MQTT. The Gate combines them with the RFID UID and sends the access request.
+   MQTT. The Gate sends the plate-only access request.
 7. The backend stores the capture in `CameraCapture` and the entry/exit image on
    the parking session.
 
@@ -34,10 +35,13 @@ backend container does not delete them.
 
 ## Real test scenario
 
-- ENTRY: cover/show only the right-side sample plate, trigger the entry sensor,
-  scan an available RFID card, and verify that the entry gate opens.
-- EXIT: cover/show only the left-side sample plate, trigger the exit sensor, scan
-  the same RFID card, complete sandbox payment, and verify the exit gate opens.
+- Register the test plate with `POST /api/v1/access/vehicles` first.
+- ENTRY: show the plate on the right half, keep the entry approach sensor active
+  for three seconds, and verify that the entry gate opens. Trigger and then clear
+  the entry passage sensor to close it.
+- EXIT: show the same plate on the left half, keep the exit approach sensor active
+  for three seconds, complete sandbox payment, and verify that the exit gate
+  opens. Trigger and clear the exit passage sensor to close it.
 - Check the dashboard/session record for the recognized plate, entry/exit time,
   and both stored image links.
 

@@ -43,11 +43,17 @@ export const api = {
   createQrSandbox: (id) => request(`/api/v1/payments/${encodeURIComponent(id)}/qr-sandbox`, {
     method: 'POST',
   }).then((result) => result.data),
-  checkout: (token) => request(`/api/v1/payments/checkout/${encodeURIComponent(token)}`).then((result) => result.data),
+  checkout: (token, signal) => request(`/api/v1/payments/checkout/${encodeURIComponent(token)}`, { signal }).then((result) => result.data),
+  kioskCheckout: (key, signal) => request('/api/v1/payments/kiosk/checkout', {
+    method: 'POST',
+    headers: { 'X-Payment-Kiosk-Key': key },
+    signal,
+  }).then((result) => result.data),
   confirmQrSandbox: (token) => request(`/api/v1/payments/checkout/${encodeURIComponent(token)}/sandbox-confirm`, {
     method: 'POST',
   }).then((result) => result.data),
   activeSession: (licensePlate) => request(`/api/v1/sessions/active/${encodeURIComponent(licensePlate)}`).then((result) => result.data),
+  resetData: () => request('/api/v1/parking/reset', { method: 'POST' }).then((result) => result.data),
   sessionById: (id) => request(`/api/v1/sessions/${encodeURIComponent(id)}`).then((result) => result.data),
   resolveFire: (id, resolution, notes) => request(`/api/v1/fire/incidents/${id}/resolve`, {
     method: 'POST',

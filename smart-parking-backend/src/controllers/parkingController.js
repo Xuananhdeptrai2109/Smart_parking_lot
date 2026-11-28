@@ -20,4 +20,13 @@ async function getStatus(req, res, next) {
     }
 }
 
-module.exports = { updateSpot, getStatus };
+async function resetData(req, res, next) {
+    try {
+        const result = await parkingService.resetData();
+        return res.json({ message: 'Dữ liệu bãi xe đã được đặt lại thành công.', data: result });
+    } catch (error) {
+        return next(error);
+    }
+}
+
+module.exports = { updateSpot, getStatus, resetData };
